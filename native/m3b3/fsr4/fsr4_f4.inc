@@ -6627,8 +6627,13 @@ static void f4m_fsr3_dry(VkDevice device, VmaAllocator allocator)
 /* module_start: the device and the allocator are left here, and (F4b) FSR4's memory is reserved; the rest is made when
  * FSR4 is first picked */
 static void *f4_status_thread(void *);
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
 static void gfxset_tick(const char *rkeys, unsigned real_x100); /* gfxset.inc (F4z): the game's graphics settings */
 static void gs_up_start(uint64_t k0); /* gfxset.inc (F4z3): the gfx-up fuse's memory check at module start */
+#else
+static inline void gfxset_tick(const char *rkeys, unsigned real_x100) { (void)rkeys; (void)real_x100; }
+static inline void gs_up_start(uint64_t k0) { (void)k0; }
+#endif
 static void rstat_start(void);                 /* fsr4_rstat.inc: the overlay's DRAWS / GPU TIME */
 static void rstat_tick(char *out, size_t cap); /* ... their keys, once a second */
 static int rstat_busy_pct(void);              /* F5f: ... and the GPU busy share for the stats bar (-1: not known) */

@@ -1293,7 +1293,7 @@ static void menu_ups_helps(int ups, bool greyed, const char **ups_help, const ch
  * the table only inside the data padding and readable - critique 2 M11), the game's own values from gfxset.inc's
  * ss_game (the first pass's OLD, latched: M1 - SS_OLD itself is written again at a second pass) and the current ones
  * from the settings manager ([SS_SLOT_MGR] + gfx_off, as gfxset.inc's ss_say_effect). The game's memory is only read. */
-#if G6_FSR4_F4
+#if G6_FSR4_F4 && (!defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY)
 static bool ss_game(unsigned bit, uint32_t *v); /* gfxset.inc, included after this file */
 #else
 static bool ss_game(unsigned bit, uint32_t *v) /* no gfxset.inc in this build: the game's values are never known */
@@ -3533,7 +3533,11 @@ static int menu_bar_kind(void)
 /* L3 (4.6): the same card over the game's Settings tab while the ViceFX menu is closed, for the row under the game's
  * cursor (stab.inc stab_card_kind_now: the about text the game asked last, the pool's hide rule), at tiles (22, 11) -
  * an assumption until probe K5 (wlp_menu.h WLP_TAB_*) */
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
 static int stab_card_kind_now(void); /* stab.inc, included right after this file */
+#else
+static inline int stab_card_kind_now(void) { return -1; }
+#endif
 static void card_step(bool open, bool hdr)
 {
     static wlp_file f;
