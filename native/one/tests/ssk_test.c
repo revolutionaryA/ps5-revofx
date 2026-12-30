@@ -79,19 +79,19 @@ static uint8_t fake_load(uint64_t mgr, uint32_t key, uint8_t *blk) {
     return 1;
 }
 
-static uint8_t run(uint64_t rax_in, uint64_t mgr, uint8_t *blk) {
-    uint64_t rax = rax_in;
-    void *fn = R + R_SSK;
+static __attribute__((noinline)) uint8_t run(uint64_t rax_in, uint64_t mgr, uint8_t *blk) {
+    register uint64_t rax __asm__("rax") = rax_in;
+    register uint64_t r_blk __asm__("r12") = (uint64_t)(uintptr_t)blk;
+    register uint64_t r_mgr __asm__("rbx") = mgr;
+    register uint64_t r_fn __asm__("r14") = (uint64_t)(uintptr_t)(R + R_SSK);
     __asm__ volatile("mov %%rsp, %%r13\n\t" /* rsp % 16 == 0 at the call, as at the game's site; past the red zone */
                      "and $-16, %%rsp\n\t"
                      "sub $128, %%rsp\n\t"
-                     "mov %[blk], %%r12\n\t"
-                     "mov %[mgr], %%rbx\n\t"
                      "call *%[fn]\n\t"
                      "mov %%r13, %%rsp\n\t"
-                     : "+a"(rax)
-                     : [blk] "r"(blk), [mgr] "r"(mgr), [fn] "r"(fn)
-                     : "rbx", "r12", "r13", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "memory", "cc");
+                     : "+a"(rax), "+r"(r_blk), "+r"(r_mgr), [fn] "+r"(r_fn)
+                     :
+                     : "r13", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "memory", "cc");
     return (uint8_t)rax;
 }
 
