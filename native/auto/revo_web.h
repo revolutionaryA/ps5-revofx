@@ -466,7 +466,8 @@ static inline void revo_web_build_state(struct revo_web *w, struct revo_web_clie
     revo_web_read_first_line(p, craw, sizeof(craw));
     if (craw[0] == '\0') {
         char cdir[256], noff[256];
-        struct revo_cache_stats cs = {0};
+        struct revo_cache_stats cs;
+        memset(&cs, 0, sizeof(cs));
         snprintf(cdir, sizeof(cdir), "%s/ps5-shader-cache", w->base_dir);
         snprintf(noff, sizeof(noff), "%s/ps5-fg-nocache", w->base_dir);
         const int en = !revo_web_exists(noff);
