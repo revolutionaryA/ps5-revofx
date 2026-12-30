@@ -1037,7 +1037,6 @@ static void md_build_pages(const md_state &s)
     md_page_set(1, vis_ids, nvis, s);
     g_md_rcount[2] = 0;
     g_md_rcount[4] = 0;
-    return;
 #elif G6_FSR4_F4
     /* F4i: an FSR4 build's Frame gen row (MOTION beside FSR4, next launch); F4s step 4: the Generator row under it -
      * MOTION / FSR3, live */
@@ -1099,7 +1098,6 @@ static void md_build_pages(const md_state &s)
     tuning[n++] = IT_FAN;
     tuning[n++] = IT_SAVE;
     tuning[n++] = IT_LOOKWORLD;
-#endif
     int patches[MD_MAX_ITEMS], np = 0;
     for (int i = 0; i < npatches && np < MD_MAX_ITEMS; i++)
     {
@@ -1143,14 +1141,11 @@ static void md_build_pages(const md_state &s)
      * /data/viceFx/ps5-fg-fsr4-skip-taa) is back on the page so its state shows; it takes the place of F4r's render-switch
      * test row (IT_F4R_KIT, a three-minute developer capture: the page holds MD_MAX_ITEMS rows) */
     /* as many as fit: a Pro in TAA mode has one row more */
-#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    static const int f4rows[3] = {IT_F4TAA, IT_REVO2K, IT_F4K_CMP};
-#else
     static const int f4rows[3] = {IT_F4TAA, IT_F4K_CMP, IT_F4K_FG};
-#endif
     for (int k = 0; G6_FSR4_F4 && k < 3 && m < MD_MAX_ITEMS; k++)
         up[m++] = f4rows[k];
     md_page_set(4, up, m, s);
+#endif
 }
 /* the row an item is on (-1: not on that page now) */
 static inline int md_row_of(int page, int id)
