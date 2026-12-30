@@ -293,18 +293,21 @@ static void test_revo_antilag(void)
     CHECK(st.gpu_dt_ns == REVO_AL_DEFAULT_DT_NS, "al_look initial dt = 33.366 ms");
 
     /* First sample records baseline only */
-    CHECK(revo_al_look_sample(&st, 10u, 1000ull, hz) == 0, "al_look first sample returns 0");
+    CHECK(revo_al_look_sample(&st, 30u, 1000ull, hz) == 0, "al_look first sample returns 0");
     /* Same label advances look_tsc without creating a GPU-done sample */
-    CHECK(revo_al_look_sample(&st, 10u, 1000ull + f_ticks / 2, hz) == 0, "al_look unchanged returns 0");
+    CHECK(revo_al_look_sample(&st, 30u, 1000ull + f_ticks / 2, hz) == 0, "al_look unchanged returns 0");
     /* Advancing label stamps conservative previous look_tsc */
-    CHECK(revo_al_look_sample(&st, 11u, 1000ull + f_ticks, hz) == 1, "al_look advance returns 1");
-    CHECK(st.last_gpu_seq == 11u && st.last_gpu_tsc == 1000ull + f_ticks / 2, "al_look stamps prev look_tsc");
+    CHECK(revo_al_look_sample(&st, 31u, 1000ull + f_ticks, hz) == 1, "al_look advance returns 1");
+    CHECK(st.last_gpu_seq == 31u && st.last_gpu_tsc == 1000ull + f_ticks / 2, "al_look stamps prev look_tsc");
     /* Next advance updates EWMA */
-    CHECK(revo_al_look_sample(&st, 12u, 1000ull + f_ticks * 2, hz) == 1, "al_look 2nd advance returns 1");
+    CHECK(revo_al_look_sample(&st, 32u, 1000ull + f_ticks * 2, hz) == 1, "al_look 2nd advance returns 1");
     CHECK(st.gpu_dt_ns >= 15000000ull && st.gpu_dt_ns <= 35000000ull, "al_look dt EWMA updated");
     CHECK(st.samples == 2u, "al_look samples count == 2");
-    /* Backward wrap resets stale state */
-    CHECK(revo_al_look_sample(&st, 1u, 1000ull + f_ticks * 3, hz) == 0, "al_look wrap reset returns 0");
+    /* Small backward jitter (-2 >= -16) is ignored without resetting state */
+    CHECK(revo_al_look_sample(&st, 30u, 1000ull + f_ticks * 3, hz) == 0, "al_look small backward ignored");
+    CHECK(st.last_gpu_seq == 32u && st.look_label == 32u, "al_look small backward keeps state");
+    /* Large backward jump (-31 < -16) resets stale state */
+    CHECK(revo_al_look_sample(&st, 1u, 1000ull + f_ticks * 4, hz) == 0, "al_look wrap reset returns 0");
     CHECK(st.last_gpu_seq == 0 && st.look_label == 1u, "al_look wrap forgot stale gpu_seq");
 
     /* Direct completion helper (multi-frame step <= 3) */
