@@ -2688,9 +2688,11 @@ static void menu_input(uint32_t b, uint64_t now)
     const md_item *items = md_page_items(page, &count);
     if (count < 1)
     {
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
         int to_p = 0, to_r = 0; /* an empty Trainer page still has Circle (menu_tr.h tr_nav) */
         if (MD_TR_IS_SUB(page) && tr_nav(g_tr_back, page, 0, false, (pressed & MB_CIRCLE) != 0, false, &to_p, &to_r) > 0)
             g_menu_page = to_p, g_menu_sel = to_r, g_menu_change++;
+#endif
         return;
     }
     if (g_menu_sel >= count) /* the rows of a page can change (the generator, HDR, page 3's list) */
@@ -3826,6 +3828,12 @@ static void *menu_thread(void *arg)
             for (int i = 0; i < count && i < MD_MAX_ITEMS; i++)
             {
                 const int id = v.page != 3 ? g_md_rowid[v.page][i] : -1;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+                v.vals[i] = v.page == 3 ? mx_row_val(i)
+                            : v.page == MD_VP || v.page == MD_VPG ? g_md_vprow[i].val
+                            : id >= 0 && id < IT_COUNT ? g_ival[id]
+                                                       : 0;
+#else
                 v.vals[i] = v.page == MD_TR || MD_TR_IS_SUB(v.page) ? tr_row_val(v.page, i)
                             : v.page == MD_LK  ? lk_view_val(i)
                             : wf_page_is_wf(v.page) ? (wf_row_id(v.page, i) == WF_R_LIGHT ? tc_row_view()
@@ -3835,6 +3843,7 @@ static void *menu_thread(void *arg)
                             : v.page >= MD_GG ? g_md_gg_val[v.page][i] /* F4z2: md_build_gg_pages */
                             : id >= 0 && id < IT_COUNT ? g_ival[id]
                                                        : 0;
+#endif
             }
             v.real_fps = g_mstat_real, v.gen_fps = g_mstat_gen;
             v.hdr = hdr;

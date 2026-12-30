@@ -1092,7 +1092,7 @@ int main(void) {
     }
     watch_registrations(pid, base, "before the module load");
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    step("RevoFX V2.1: loading FSR4...\nZero blackout - see top-right progress card.");
+    step("RevoFX V2.2: loading FSR4...\nZero blackout - see top-right progress card.");
 #else
     step("Frame generation is loading.\nIt takes up to a minute. Keep playing, do not close the game.");
 #endif
@@ -1140,11 +1140,11 @@ int main(void) {
 #endif
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY && !ONE_60
     /* RevoFX V2.2: decode GTA VI GPU VRAM budget counter addresses around gpumem line #5. */
-    static struct revo_budget_addrs g_rb_addrs = {};
-    static struct revo_budget_state g_rb_state = {};
+    static struct revo_budget_addrs g_rb_addrs = {0};
+    static struct revo_budget_state g_rb_state = {0};
     if (r == 0 || r == 5) {
         for (int gi = 0; gi < GP_COUNT; gi++) {
-            if (strcmp(GP_NOW[gi].id, "gpumem") == 0 && GP_NOW[gi].nlines > 5) {
+            if (strcmp(GP_NOW[gi].id, "gpumem") == 0 && GP_NOW[gi].nlines > 5u) {
                 const uint64_t site_va = base + (GP_NOW[gi].lines[5].addr - GP_BASE);
                 uint8_t win[96];
                 if (site_va > 32u && rd(pid, site_va - 32u, win, sizeof(win)) == 0 &&

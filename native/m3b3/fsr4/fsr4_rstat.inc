@@ -369,7 +369,11 @@ static void rs_walk_once(uint64_t now_t)
         g_rs_w.read_gpu = rs_read_gpu;
         g_rs_w.late = rs_walk_late;
         g_rs_w.ctx = nullptr;
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
         g_rs_w.sh_table = cg_rstat_hook(); /* cargloss.inc: the pixel programs' tables while a glossy-car mode is on */
+#else
+        g_rs_w.sh_table = nullptr;
+#endif
         g_rs_w.stop = stop;
         g_rs_w.nstop = nstop;
         const bool kept = rs_walk_frame(&g_rs_w, k[i].addr, k[i].n, k[i].w);

@@ -227,25 +227,7 @@ static inline void f4v_poll(void) {}
 static inline void f4v_tick(void) {}
 static inline void gs_frame_interval(uint64_t dt, uint64_t vb) { (void)dt; (void)vb; }
 static inline uint32_t f5_gens_cap(void) { return 0u; }
-static bool g_f4o_live = false;
 static bool g_fg_lguard = false;
-static bool g_fg_size_blocked = false;
-static inline uint32_t f4v_next_buf_n(uint32_t *rr, uint32_t nbuf, int pin, uint64_t *skips)
-{
-    (void)pin; (void)skips;
-    const uint32_t n = nbuf ? nbuf : 4u;
-    const uint32_t b = (*rr) % n;
-    *rr = (b + 1u) % n;
-    return b;
-}
-static inline uint32_t f5p_take(uint32_t *rr, int pin, uint64_t *skips, uint32_t reserved,
-                                const int64_t last[4], uint64_t flips, int64_t p)
-{
-    (void)pin; (void)skips; (void)reserved; (void)last; (void)flips; (void)p;
-    const uint32_t b = (*rr) & 3u;
-    *rr = (b + 1u) & 3u;
-    return b;
-}
 #endif
 #define F4V_BUSY() false
 #endif
@@ -1193,7 +1175,11 @@ static uint64_t g_f5h_polls = 0; /* windows with the fallback on */
 /* issue 29: the generator the x3 / x4 layout runs, for the lines below - FSR3, or LSFG in a session of its own */
 static const char *f5_gen_name(void)
 {
+#if G6_MVFG
     return g_fg_nomotion ? "LSFG" : "FSR3";
+#else
+    return "FSR4";
+#endif
 }
 static void f5h_log_off(const char *why)
 {
@@ -1341,7 +1327,11 @@ static void poll_live_switches(void)
     const tr_busy_probe busy_probe("the switches poll"); /* F8.5 (trainer.inc): a build in here (LSFG's, FSR3's, MOTION's) marks the launch busy */
     struct stat st;
     menu_poll(); /* the menu's changed values -> the switches read below (they apply at once) */
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     stab_poll(); /* the settings tab (stab.inc): the game's rows <-> the WindyFilm picks, its logs */
+#else
+    revo_stab_poll(); /* RevoFX V2.2: unified REVO-FX native Settings tab */
+#endif
     uint32_t want = g_gens_auto;
     {
         const bool od = !sw_on("/data/viceFx/ps5-fg-off-copy");
@@ -1696,7 +1686,6 @@ static void poll_live_switches(void)
 #elif defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     revo_hdr_poll();
     revo_rest_worker_poll(g_tsc_hz >= 1000u ? tsc() / (g_tsc_hz / 1000u) : 0u, g_vkdevice);
-    revo_stab_poll();
 #endif
     padhook_poll();
     antilag_poll();

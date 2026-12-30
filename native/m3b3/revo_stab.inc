@@ -24,15 +24,15 @@ extern "C" __attribute__((used, aligned(64))) volatile stab_shared g_stab_shared
     STAB_SHARED_MAGIC, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
 static revo_stab_state g_rstab = {};
-static uint64_t g_rstab_members[REVO_STAB_NROWS][24] __attribute__((aligned(16)));
-static uint64_t g_rstab_tpl[24] __attribute__((aligned(16)));
+static uint64_t g_rstab_members[REVO_STAB_NROWS][32] __attribute__((aligned(16)));
+static uint64_t g_rstab_tpl[32] __attribute__((aligned(16)));
 static volatile uint32_t g_rstab_tpl_ok = 0u;
 static volatile uint32_t g_rstab_wanted = 0u;
 static uint32_t g_rstab_per_row = 2u;
-static uint64_t g_rstab_text[REVO_STAB_LAB_MAX][2] __attribute__((used, aligned(16)));
-static volatile uint32_t g_rstab_nlab = 0u;
-static volatile uint32_t g_rstab_text_hits = 0u;
-static volatile uint32_t g_rstab_vt_hits[16] __attribute__((used)) = {};
+extern "C" __attribute__((used, aligned(16))) uint64_t g_rstab_text[REVO_STAB_LAB_MAX][2] = {};
+extern "C" __attribute__((used)) volatile uint32_t g_rstab_nlab = 0u;
+extern "C" __attribute__((used)) volatile uint32_t g_rstab_text_hits = 0u;
+extern "C" __attribute__((used)) volatile uint32_t g_rstab_vt_hits[16] = {};
 static const void *g_rstab_vt[16] = {};
 static volatile uint32_t g_rstab_tabs_added = 0u;
 static volatile uint32_t g_rstab_collects = 0u;
@@ -260,7 +260,7 @@ static void rstab_sync_now(void)
 
 static const char *rstab_tr(const char *s)
 {
-    return md_tr_text(s);
+    return md_tr_help(s);
 }
 
 static void rstab_build_now(void)
@@ -285,7 +285,10 @@ extern "C" __attribute__((used)) void rstab_tabs_c(void *list, const uint32_t *s
     const uint32_t mode = rstab_mode();
     if (!g_rstab_enabled || !rstab_ready() || (mode != STAB_MODE_ON && mode != STAB_MODE_DUMP) || !list)
         return;
-    rstab_build_now();
+    if (g_rstab_lang_built != g_ival[IT_LANG])
+        rstab_build_now();
+    else
+        rstab_sync_now();
     typedef uint32_t (*count_fn)(void *);
     typedef void *(*alloc_fn)(uint64_t);
     typedef void (*ctor_fn)(void *);
@@ -403,15 +406,15 @@ static void revo_stab_start(void)
         return;
     }
     rstab_build_now();
+    stab_text_resume = GAME_BASE + GB(STAB_VA_TEXT) + STAB_TEXT_LEN;
+    stab_collect_resume = GAME_BASE + GB(STAB_VA_COLLECT) + STAB_ENTRY_LEN;
+    stab_visit_resume = GAME_BASE + GB(STAB_VA_VISIT) + STAB_ENTRY_LEN;
     struct stab_addrs a = {};
     a.shared = (uint64_t)(uintptr_t)&g_stab_shared;
     a.entry[STAB_H_TEXT] = (uint64_t)(uintptr_t)&stab_text_entry;
     a.entry[STAB_H_VISIT] = (uint64_t)(uintptr_t)&stab_visit_entry;
     a.entry[STAB_H_COLLECT] = (uint64_t)(uintptr_t)&stab_collect_entry;
     a.entry[STAB_H_TAB] = (uint64_t)(uintptr_t)&stab_tab_entry;
-    a.text_resume = stab_text_resume;
-    a.collect_resume = stab_collect_resume;
-    a.visit_resume = stab_visit_resume;
     char buf[256];
     const int n = stab_thunk_format(buf, sizeof(buf), &a);
     if (n > 0)

@@ -6,6 +6,7 @@
 // In FSR4-only builds g_backend is always nullptr and LSFG / Lossless.dll are never initialized; only dead-code
 // references in shared .inc files require these symbols to resolve at PIE link time.
 
+#include "g6_build_config.h"
 #include "lsfg_backend.h"
 #include "lossless_dll.h"
 
@@ -185,6 +186,7 @@ void* Backend::OutputMapped(u32, u32) const
 	return nullptr;
 }
 
+#if defined(G6_MVFG) && G6_MVFG
 VkImageView Backend::FrameView(u64) const
 {
 	return VK_NULL_HANDLE;
@@ -199,6 +201,7 @@ void* Backend::FrameMappedAt(u64) const
 {
 	return nullptr;
 }
+#endif
 
 bool Backend::Record(VkCommandBuffer)
 {

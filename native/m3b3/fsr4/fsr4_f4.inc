@@ -6868,13 +6868,19 @@ static void f4_defer(VkDevice device, VmaAllocator allocator, uint32_t qf)
             rc = pthread_create(&th, &attr, f4_status_thread, nullptr);
         pthread_attr_destroy(&attr);
     }
+    const char *fg_desc = "OFF this session (its resources are not made)";
+    if (__atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE))
+#if G6_MVFG
+        fg_desc = g_fg_nomotion ? "ON (F4W: LSFG's store beside FSR4, no MOTION)"
+                                : "ON (F4i: MOTION x2 beside FSR4)";
+#else
+        fg_desc = "OFF (RevoFX pure FSR4)";
+#endif
     flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
          "fsr4 F4c: Upscaler > FSR4 (%s, the student) / FSR4 FULL (%s, the teacher) build their chain when first "
          "picked; frame generation %s; reserved %.1f MiB; student weights: %s; teacher: %s; status thread %d\n",
          F4_FLAG, F4_FLAG_FULL,
-         !__atomic_load_n(&g_f4fg_on, __ATOMIC_ACQUIRE) ? "OFF this session (its resources are not made)"
-         : g_fg_nomotion ? "ON (F4W: LSFG's store beside FSR4, no MOTION)"
-                         : "ON (F4i: MOTION x2 beside FSR4)",
+         fg_desc,
          (double)g_f4.pool_bytes / 1048576.0, F4_WEIGHTS, F4_TEACHER, rc);
 }
 /* twice a second, with the other switches */

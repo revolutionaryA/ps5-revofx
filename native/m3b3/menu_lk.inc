@@ -19,8 +19,7 @@ static void lk_save(const lk_vals &v);
 /* RevoFX V2.1: minimal F8.5 settled-launch handshake (replaces full trainer.inc for lookhook.inc).
  * lookhook.inc reads TR_THUNK_FILE and verifies g_tr_shared.magic == TR_SHARED_MAGIC and quiet == 1
  * before installing the live Timecycle PostFX hook (0x64b3f68) for Vignette / CA / Film Grain. */
-static volatile tr_shared g_tr_shared __attribute__((used, aligned(64))) = {
-    TR_SHARED_MAGIC, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static volatile tr_shared g_tr_shared __attribute__((used, aligned(64))) = {TR_SHARED_MAGIC};
 static uint64_t g_revo_quiet_t0 = 0;
 static void revo_quiet_init(void)
 {
@@ -88,7 +87,7 @@ static void lk_load(void)
     g_lk = v;
     g_lk_ps.state = lk_state(false, false, false, lk_is_stock(v));
     lk_save(v);
-    flog(LK_LOG, "RevoFX V2.1 visuals: thunk %p, shared %p%s; hook %s; vig=%s ca=%s grain=%s (%u entries)\n",
+    flog(LK_LOG, "RevoFX V2.2 visuals: thunk %p, shared %p%s; hook %s; vig=%s ca=%s grain=%s (%u entries)\n",
          (void *)&lk_thunk, (void *)&g_lk_shared, thunk_ok ? "" : " (NOT written)",
          need_hook ? "ON (live Timecycle)" : "OFF (all game original)",
          v.gvig ? "GAME" : "OFF", v.glens ? "GAME" : "OFF", v.ggrain ? "GAME" : "OFF", entries);
