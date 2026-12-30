@@ -3572,7 +3572,7 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
             revo_in_menu = revo_menu_fps_step(&s_revo_mf, smart_ok, __atomic_load_n(&g_mv_calls, __ATOMIC_ACQUIRE));
             __atomic_store_n(&g_revo_in_menu_now, revo_in_menu, __ATOMIC_RELEASE);
             if (revo_in_menu)
-                g_revo_menu_flips++;
+                __atomic_fetch_add(&g_revo_menu_flips, 1, __ATOMIC_RELAXED);
         }
 #endif
         /* I6: native pacing (native_pace.h), decided here, before the limiter a native frame skips. np_r = the flip

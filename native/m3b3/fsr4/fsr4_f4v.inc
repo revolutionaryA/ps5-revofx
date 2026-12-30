@@ -355,8 +355,10 @@ static const char *f4v_why_not(void)
         __atomic_load_n(&g_mv_state, __ATOMIC_ACQUIRE) != MV_IDLE ||
         __atomic_load_n(&g_uimo_state, __ATOMIC_ACQUIRE) != UIMO_OFF)
         return "a-calibration-capture-runs";
+#if G6_FSR4_FG
     if (g_f4s_fz.on || g_f4s_fz.asked || __atomic_load_n(&g_f4s_write_req, __ATOMIC_ACQUIRE))
         return "a-freeze-capture-runs";
+#endif
     return nullptr;
 }
 static void f4v_arm(int want)

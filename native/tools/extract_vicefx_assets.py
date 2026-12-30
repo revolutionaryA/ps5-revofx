@@ -207,7 +207,25 @@ def find_gb_0103_param(vk_raw):
     return param
 
 
-def extract_game_build_0103(elf, param_0103, out_path):
+def extract_gb_0103_marks(vk_raw):
+    # Locate WLS_MARKS[0] (01.002.001 unwind-table mark bytes) inside vk.bin;
+    # GB_0103_MARKS[4] (4 x 20-byte struct gb_mark) sits immediately before it.
+    wls0 = bytes([0x90, 0xde, 0x51, 0x00, 0x40, 0x0d, 0x5c, 0xfc, 0x84, 0x21, 0x52, 0x00, 0x50, 0x0e, 0x5c, 0xfc])
+    idx = vk_raw.find(wls0)
+    if idx < 88:
+        return []
+    start = idx - 8 - 80
+    marks = []
+    for i in range(4):
+        va, = struct.unpack_from("<I", vk_raw, start + i * 20)
+        b = vk_raw[start + i * 20 + 4 : start + i * 20 + 20]
+        if not (0x8000000 <= va < 0xb000000):
+            return []
+        marks.append((va, b))
+    return marks
+
+
+def extract_game_build_0103(elf, param_0103, marks_0103, out_path):
     map_va, map_sz, _ = elf.syms["GB_0103_MAP"]
     rng_va, rng_sz, _ = elf.syms["GB_0103_RANGES"]
     fp_va, fp_sz, _ = elf.syms["GB_0103_FP"]
@@ -243,6 +261,14 @@ def extract_game_build_0103(elf, param_0103, out_path):
     lines.append("static const struct gb_fix GB_0103_FIX[] = {")
     for was, fb in fixes:
         lines.append(f"    {{{was:#x}u, {{{c_hex_bytes(fb)}}}}},")
+    lines.append("};")
+    lines.append("static const struct gb_mark GB_0103_MARKS[4] = {")
+    if marks_0103:
+        for va, mb in marks_0103:
+            lines.append(f"    {{{va:#x}u, {{{c_hex_bytes(mb)}}}}},")
+    else:
+        for _ in range(4):
+            lines.append("    {0u, {0}},")
     lines.append("};")
     lines.append("static const uint32_t GB_0103_BAD[] = {0};")
     lines.append("")
@@ -473,9 +499,10 @@ def main():
     vk_raw = elf.read_va(vs, ve - vs)
     param_0103 = find_gb_0103_param(vk_raw)
 
+    marks_0103 = extract_gb_0103_marks(vk_raw)
     one_dir = os.path.join(args.repo, "native", "one")
     npairs, nrng, nfp, nfix = extract_game_build_0103(
-        elf, param_0103, os.path.join(one_dir, "game_build_0103.h")
+        elf, param_0103, marks_0103, os.path.join(one_dir, "game_build_0103.h")
     )
     npat, nplines = extract_game_patches_0103(
         elf, os.path.join(one_dir, "game_patches_0103.h")

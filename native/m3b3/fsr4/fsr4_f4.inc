@@ -4632,44 +4632,7 @@ static void f4_log_profile(const char *when, uint32_t lw, uint32_t lh, uint32_t 
 static uint64_t g_f4j_need_all = 0;
 /* F4m: FSR4's reservation with its 1440p-output pairs only (f4_defer) - what it keeps beside a frame generator */
 static uint64_t g_f4m_need_1440 = 0;
-#if G6_FSR4_FG
-/* F4s (fsr4_f4s.inc, included after this file): FSR3 beside FSR4, dry, and the FG block's timestamps */
-static void f4s_start(void);   /* module start, after Frame gen READY: the switches and the crash guard */
-static void f4s_poll(void);    /* twice a second on the worker: FSR3's build when its rules let it */
-static bool f4s_holds_4k(void); /* Output 4K waits while FSR3 is still to be built at the session's start */
-static const char *f4s_fz_ask(void); /* fsr4_f4k.inc's frame gen set on the diet store: the freeze capture (step 4) */
-/* step 4: the generator of the frames shown (the worker, each block with a generated frame asked): 0 MOTION, 1 FSR3 -
- * the status line's eng= */
-static volatile int g_f4s_eng = 0;
-#if G6_FSR4_LSFG
-/* F4t (fsr4_f4t.inc, G6_FSR4_LSFG=1): LSFG 3.1 beside FSR4 - g_f4s_eng 2 when its frames are shown */
-static void f4t_start(void);    /* module start, after f4s_start: the switches and the crash guards */
-static void f4t_poll(void);     /* twice a second on the worker, before f4s_poll: LSFG's build */
-static bool f4t_holds_4k(void); /* Output 4K waits while LSFG is still to be built at the session's start */
-#endif
-/* ================================================================ F4i: MOTION frame generation x2 beside FSR4 */
-/* The menu's Frame gen row (menu.inc, flag "f4-fg") asks for it at the next launch. Then, at module start:
- *  - FSR4's reservation leaves out the 4K-output pairs, and the Output row stays at 1440P: that memory goes to MOTION;
- *  - f4fg_build sizes one VMA pool exactly - the frame ring (3 x 32 MiB), two output images (2 x 32 MiB) and MOTION's
- *    buffers and images at its 1920x1080 ring (mvfg_spv_f4i.h, ~128 MiB), each as the driver sizes it, placed in the
- *    order they are made - and makes it only if the kernel has it with F4FG_HEADROOM left for the game (Fable's F4i
- *    design: 552 MiB free at a PERF 1080P launch, ~456 MiB for FSR4 + MOTION, ~96 MiB left);
- *  - the LSFG backend as a store only (patch_lsfg_store.py), then MOTION's 13 pipelines and its resources on the frame
- *    worker, every allocation into that pool; then g_f4fg_on: one generated frame a real frame at the most
- *    (loop_label_inline.inc), none in 40 -> 120.
- * Anything short of that: real frames only, as F4h, and the F4 log says why. */
-#define F4FG_FLAG "/data/viceFx/ps5-fg-f4-fg"
-#define F4FG_HEADROOM (80ull << 20) /* left free for the game after both pools (the kernel's free blocks, summed) */
-#define F4FG_MARGIN (4ull << 20)    /* on top of the placed sizes */
-static bool worker_run(void (*fn)(void *), void *arg, uint32_t timeout_ms); /* loop_label_inline.inc (below) */
-static bool g_f4fg_asked = false; /* Frame gen ON at launch */
-static VmaPool g_f4fg_pool = VK_NULL_HANDLE;
-static uint64_t g_f4fg_pool_bytes = 0;
-static uint64_t g_f4fg_need = 0; /* F4m: the pool f4fg_build sized (kept even when it then refused) */
-static uint64_t g_f4fg_store_bytes = 0; /* F4n: the store's share of it (the frame ring + the output images, placed first) */
-static bool g_f4fg_pool_kept = false;   /* F4n: MOTION failed and left resources in its pool (not given back) */
-static uint64_t g_f4n_img2 = 0;         /* F4n: two RGBA16F 3840x2160 images as the driver sizes and places them */
-#define F4N_NO_YIELD_FLAG "/data/viceFx/ps5-fg-f4n-no-yield" /* F4n off: Frame gen keeps the 4K pairs out, as F4m */
+#define F4FG_HEADROOM (80ull << 20) /* left free for the game after pools (the kernel's free blocks, summed) */
 
 /* the kernel's free direct memory: the largest block (2 MiB aligned) and the free blocks summed walking up from 0 (a
  * lower bound, as f4_mem_report says). What the GAME has: the gfx-up fuse's baseline reads this one */
@@ -4710,6 +4673,44 @@ static void f4fg_free(uint64_t *big, uint64_t *sum)
     }
     f4_kernel_free(big, sum);
 }
+#if G6_FSR4_FG
+/* F4s (fsr4_f4s.inc, included after this file): FSR3 beside FSR4, dry, and the FG block's timestamps */
+static void f4s_start(void);   /* module start, after Frame gen READY: the switches and the crash guard */
+static void f4s_poll(void);    /* twice a second on the worker: FSR3's build when its rules let it */
+static bool f4s_holds_4k(void); /* Output 4K waits while FSR3 is still to be built at the session's start */
+static const char *f4s_fz_ask(void); /* fsr4_f4k.inc's frame gen set on the diet store: the freeze capture (step 4) */
+/* step 4: the generator of the frames shown (the worker, each block with a generated frame asked): 0 MOTION, 1 FSR3 -
+ * the status line's eng= */
+static volatile int g_f4s_eng = 0;
+#if G6_FSR4_LSFG
+/* F4t (fsr4_f4t.inc, G6_FSR4_LSFG=1): LSFG 3.1 beside FSR4 - g_f4s_eng 2 when its frames are shown */
+static void f4t_start(void);    /* module start, after f4s_start: the switches and the crash guards */
+static void f4t_poll(void);     /* twice a second on the worker, before f4s_poll: LSFG's build */
+static bool f4t_holds_4k(void); /* Output 4K waits while LSFG is still to be built at the session's start */
+#endif
+/* ================================================================ F4i: MOTION frame generation x2 beside FSR4 */
+/* The menu's Frame gen row (menu.inc, flag "f4-fg") asks for it at the next launch. Then, at module start:
+ *  - FSR4's reservation leaves out the 4K-output pairs, and the Output row stays at 1440P: that memory goes to MOTION;
+ *  - f4fg_build sizes one VMA pool exactly - the frame ring (3 x 32 MiB), two output images (2 x 32 MiB) and MOTION's
+ *    buffers and images at its 1920x1080 ring (mvfg_spv_f4i.h, ~128 MiB), each as the driver sizes it, placed in the
+ *    order they are made - and makes it only if the kernel has it with F4FG_HEADROOM left for the game (Fable's F4i
+ *    design: 552 MiB free at a PERF 1080P launch, ~456 MiB for FSR4 + MOTION, ~96 MiB left);
+ *  - the LSFG backend as a store only (patch_lsfg_store.py), then MOTION's 13 pipelines and its resources on the frame
+ *    worker, every allocation into that pool; then g_f4fg_on: one generated frame a real frame at the most
+ *    (loop_label_inline.inc), none in 40 -> 120.
+ * Anything short of that: real frames only, as F4h, and the F4 log says why. */
+#define F4FG_FLAG "/data/viceFx/ps5-fg-f4-fg"
+#define F4FG_MARGIN (4ull << 20)    /* on top of the placed sizes */
+static bool worker_run(void (*fn)(void *), void *arg, uint32_t timeout_ms); /* loop_label_inline.inc (below) */
+static bool g_f4fg_asked = false; /* Frame gen ON at launch */
+static VmaPool g_f4fg_pool = VK_NULL_HANDLE;
+static uint64_t g_f4fg_pool_bytes = 0;
+static uint64_t g_f4fg_need = 0; /* F4m: the pool f4fg_build sized (kept even when it then refused) */
+static uint64_t g_f4fg_store_bytes = 0; /* F4n: the store's share of it (the frame ring + the output images, placed first) */
+static bool g_f4fg_pool_kept = false;   /* F4n: MOTION failed and left resources in its pool (not given back) */
+static uint64_t g_f4n_img2 = 0;         /* F4n: two RGBA16F 3840x2160 images as the driver sizes and places them */
+#define F4N_NO_YIELD_FLAG "/data/viceFx/ps5-fg-f4n-no-yield" /* F4n off: Frame gen keeps the 4K pairs out, as F4m */
+
 static uint64_t f4fg_align(uint64_t v, uint64_t a)
 {
     return a > 1u ? (v + a - 1u) / a * a : v;
@@ -6633,31 +6634,10 @@ static void f4_defer(VkDevice device, VmaAllocator allocator, uint32_t qf)
     }
 #endif
     f4_mem_report("module start, before FSR4's reservation", 0, true);
-#if G6_FSR4_FG
+#if G6_FSR4_FG || (defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY)
     {
         uint64_t big = 0, sum = 0; /* F4z3 (THIET-KE-F4Z3 4.3): K0 for the gfx-up fuse - the kernel's, never f4q_kfree */
         f4_kernel_free(&big, &sum); /* the game's memory, also on a Pro with a pool (f4fg_free reads the pool there) */
-        gs_up_start(sum); /* without Frame gen in the build: no baseline, the fuse stays off */
-    }
-#elif defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    {
-        /* RevoFX (G6_FSR4_FG=0): still run gs_up_start so the 120 s safety fuse disarms cleanly after optional
-         * upward Game Graphics presets/sliders succeed in-world. */
-        uint64_t sum = 0;
-        if (sceKernelAvailableDirectMemorySize)
-        {
-            const int64_t total = sceKernelGetDirectMemorySize();
-            int64_t from = 0;
-            for (int blocks = 0; blocks < 128 && from < total; blocks++)
-            {
-                int64_t at = 0;
-                size_t z = 0;
-                if (sceKernelAvailableDirectMemorySize(from, total, 0x200000, &at, &z) != 0 || z == 0)
-                    break;
-                sum += z;
-                from = at + (int64_t)z;
-            }
-        }
         gs_up_start(sum);
     }
 #endif
@@ -8488,7 +8468,11 @@ static void *f4_status_thread(void *)
             snprintf(meas, sizeof(meas), " real=%u total=%u", (unsigned)((double)dmr * 100.0 / s + 0.5),
                      (unsigned)((double)(dmr + dmg) * 100.0 / s + 0.5));
         /* F4s step 4: the generator of the frames shown (fsr4_f4s.inc f4s_block_gen) */
+#if G6_FSR4_FG
         const int engv = __atomic_load_n(&g_f4s_eng, __ATOMIC_ACQUIRE);
+#else
+        const int engv = 0;
+#endif
         const char *const eng = !fgon ? "-" : engv == 2 ? "lsfg" : engv ? "fsr3" : "mvfg";
         /* the OnionHEN overlay's DRAWS / GPU TIME (fsr4_rstat.inc): draws= dapx= prims= papx= gpu= gb= gfg= */
         char rkeys[160];
