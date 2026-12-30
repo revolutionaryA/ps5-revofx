@@ -31,9 +31,37 @@
 #include "native_pace.h"
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
 #include "revo_pace.h"
+#include "revo_hitch.h"
 static volatile bool g_revo_fixed30 = false; /* worker -> flip_hook: /data/viceFx/ps5-fg-revo-fixed30 */
 static volatile bool g_revo_in_menu_now = false; /* flip_hook -> antilag: true while in 60/120fps map/menus */
 static volatile uint64_t g_revo_menu_flips = 0;
+static struct revo_hitch g_revo_hitch = {};
+static volatile uint32_t g_revo_hitch_lock = 0;
+static volatile uint32_t g_revo_hitch_dirty = 0;
+static void revo_hitch_flush(void)
+{
+    struct revo_hitch snap;
+    while (__atomic_exchange_n(&g_revo_hitch_lock, 1u, __ATOMIC_ACQUIRE))
+        __asm__ volatile("pause");
+    snap = g_revo_hitch;
+    __atomic_store_n(&g_revo_hitch_lock, 0u, __ATOMIC_RELEASE);
+    if (snap.gameplay_frames == 0)
+        return;
+    char buf[2048];
+    const size_t len = revo_hitch_format(&snap, buf, sizeof(buf));
+    if (len == 0)
+        return;
+    static const char k_tmp[] = "/data/viceFx/ps5-framegen-logs/ps5-revo-hitch.txt.tmp";
+    static const char k_dst[] = "/data/viceFx/ps5-framegen-logs/ps5-revo-hitch.txt";
+    const int fd = open(k_tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0)
+    {
+        (void)!write(fd, buf, len);
+        (void)fsync(fd);
+        close(fd);
+        (void)rename(k_tmp, k_dst);
+    }
+}
 #endif
 
 #define FLIP_RING 16
@@ -314,6 +342,10 @@ static void *hk_thread(void *arg)
 {
     (void)arg;
     uint64_t next = 0, next_sweep = 0;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    uint64_t next_hitch = 0;
+    uint32_t seen_hitch_dirty = 0;
+#endif
     for (;;)
     {
         const uint64_t now = tsc();
@@ -349,6 +381,18 @@ static void *hk_thread(void *arg)
         }
         if (__atomic_exchange_n(&g_hk_counters, false, __ATOMIC_ACQ_REL))
             write_counters("running");
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        {
+            const uint32_t dnow = __atomic_load_n(&g_revo_hitch_dirty, __ATOMIC_ACQUIRE);
+            const bool changed = (dnow != seen_hitch_dirty);
+            if (now >= next_hitch && (changed || now >= next_hitch + NS_TO_TSC(8000000000ull)))
+            {
+                seen_hitch_dirty = dnow;
+                revo_hitch_flush();
+                next_hitch = now + NS_TO_TSC(2000000000ull);
+            }
+        }
+#endif
         const uint64_t d = TSC_NS(now, tsc());
         if (d > g_hk_max_ns)
             g_hk_max_ns = d;
@@ -1635,6 +1679,12 @@ static void label_counters_append(void)
          __atomic_load_n(&g_revo_fixed30, __ATOMIC_RELAXED) ? "OFF (30 ALL)" : "ON (30fps gameplay / 60-120fps menus)",
          (unsigned long long)g_revo_menu_flips, __atomic_load_n(&g_revo_in_menu_now, __ATOMIC_RELAXED) ? 1 : 0,
          g_mv_orig != 0 ? 1 : 0, (unsigned)g_game_step);
+    flog("/data/viceFx/ps5-framegen-logs/ps5-lsfg-run.txt",
+         "revo_hitch: frames=%llu mild=%llu severe=%llu worst_us=%llu\n",
+         (unsigned long long)g_revo_hitch.gameplay_frames,
+         (unsigned long long)g_revo_hitch.mild_drops,
+         (unsigned long long)g_revo_hitch.severe_hitches,
+         (unsigned long long)g_revo_hitch.worst_us);
 #endif
     {
         /* VideoOut's own count of flips it has shown (status word 0) and the TSC now: two samples give the shown rate,
@@ -1828,9 +1878,8 @@ static bool wait_label(uint32_t seq)
             __asm__ volatile("pause");
         else
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-            /* Save PS5 Slim Zen 2 SmartShift power budget when Anti-Lag is off (5x fewer syscalls/s);
-             * keep 100 us granularity when Anti-Lag is ON for sub-ms GPU-done prediction. */
-            usleep(__atomic_load_n(&g_al_on, __ATOMIC_RELAXED) ? 100u : 500u);
+            /* RevoFX V1.1: passive Anti-Lag (revo_antilag.h) needs no 100 us polling wakeups even when ON. */
+            usleep(500u);
 #else
             usleep(100);
 #endif
@@ -3573,6 +3622,21 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
             __atomic_store_n(&g_revo_in_menu_now, revo_in_menu, __ATOMIC_RELEASE);
             if (revo_in_menu)
                 __atomic_fetch_add(&g_revo_menu_flips, 1, __ATOMIC_RELAXED);
+            /* RevoFX V1.1: non-blocking 30fps hitch attribution (never stalls flip thread if hk_thread snapshots). */
+            static uint64_t s_prev_bp_waits = 0;
+            const uint64_t cur_bp = g_bp_waits;
+            const int q_wait = (cur_bp != s_prev_bp_waits);
+            s_prev_bp_waits = cur_bp;
+            if (__atomic_exchange_n(&g_revo_hitch_lock, 1u, __ATOMIC_ACQUIRE) == 0u)
+            {
+                const uint64_t reset_ep = __atomic_load_n(&g_ul_s10_reset_calls, __ATOMIC_RELAXED);
+                const int focus_odd = (__atomic_load_n(&g_f4q_shape_now, __ATOMIC_RELAXED) != 0u);
+                if (revo_hitch_record(&g_revo_hitch, now, g_tsc_hz, (uint32_t)ev_ms(),
+                                      (uint32_t)(g_flip_seq + 1u), revo_in_menu ? 1 : 0, q_wait,
+                                      reset_ep, focus_odd))
+                    __atomic_fetch_add(&g_revo_hitch_dirty, 1u, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_revo_hitch_lock, 0u, __ATOMIC_RELEASE);
+            }
         }
 #endif
         /* I6: native pacing (native_pace.h), decided here, before the limiter a native frame skips. np_r = the flip

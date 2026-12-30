@@ -335,6 +335,8 @@ cp "$M3/padhook.inc" /tmp/padhook.inc     # remote camera control for unattended
 cp "$M3/antilag.inc" /tmp/antilag.inc     # Anti-Lag 2 / Reflex-style pre-input pacer (/data/viceFx/ps5-fg-antilag)
 cp "$M3/native_pace.h" /tmp/native_pace.h # I6: native pacing's pure pieces (the inline loop; tests/native_pace_test.cpp)
 cp "$M3/revo_pace.h" /tmp/revo_pace.h     # RevoFX: smart 30fps gameplay / 60-120fps menu & map state machine (host-tested)
+cp "$M3/revo_antilag.h" /tmp/revo_antilag.h # RevoFX V1.1: passive zero-polling GPU completion tracking (host-tested)
+cp "$M3/revo_hitch.h" /tmp/revo_hitch.h   # RevoFX V1.1: 30fps frame-time hitch attribution ring buffer (host-tested)
 cp "$M3/fg_down.h" /tmp/fg_down.h         # option C: MOTION's size gate + pass 0's downsample math (tests/fg_down_test.cpp)
 cp "$M3/$mvfg_hdr" /tmp/mvfg_spv.h       # its passes (gen_mvfg_spv_h.sh from mvfg.comp; F4i: the 1920x1080 ring's)
 # F6g: the copy into P in its own pipeline (fg_copy.comp -> fg_copy_spv.h, mvfg.inc f4q_copy_build): refused stale, as

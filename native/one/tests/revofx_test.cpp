@@ -20,14 +20,23 @@
 #define G6_FSR4_F4 1
 #endif
 
+#include <arpa/inet.h>
 #include <math.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "../seriess_build.h"
 #include "../gamegfx_file.h"
+#include "../revo_guard.h"
+#include "../../auto/revo_web.h"
 #include "../../m3b3/lod_bias_math.h"
+#include "../../m3b3/revo_antilag.h"
+#include "../../m3b3/revo_hitch.h"
 #include "../../m3b3/revo_pace.h"
 #include "../../m3b3/menu_draw.h"
 
@@ -275,12 +284,257 @@ static void test_revo_pace(void)
     CHECK(!revo_menu_fps_step(&st, false, 12u), "smart_ok=false stays locked (3)");
 }
 
+static void test_revo_antilag(void)
+{
+    const uint64_t hz = 1596000000ull; /* ~PS5 TSC */
+    const uint64_t f_ticks = (hz * 33333333ull) / 1000000000ull;
+    struct revo_al_look st;
+    revo_al_look_init(&st);
+    CHECK(st.gpu_dt_ns == REVO_AL_DEFAULT_DT_NS, "al_look initial dt = 33.366 ms");
+
+    /* First sample records baseline only */
+    CHECK(revo_al_look_sample(&st, 10u, 1000ull, hz) == 0, "al_look first sample returns 0");
+    /* Same label advances look_tsc without creating a GPU-done sample */
+    CHECK(revo_al_look_sample(&st, 10u, 1000ull + f_ticks / 2, hz) == 0, "al_look unchanged returns 0");
+    /* Advancing label stamps conservative previous look_tsc */
+    CHECK(revo_al_look_sample(&st, 11u, 1000ull + f_ticks, hz) == 1, "al_look advance returns 1");
+    CHECK(st.last_gpu_seq == 11u && st.last_gpu_tsc == 1000ull + f_ticks / 2, "al_look stamps prev look_tsc");
+    /* Next advance updates EWMA */
+    CHECK(revo_al_look_sample(&st, 12u, 1000ull + f_ticks * 2, hz) == 1, "al_look 2nd advance returns 1");
+    CHECK(st.gpu_dt_ns >= 15000000ull && st.gpu_dt_ns <= 35000000ull, "al_look dt EWMA updated");
+    CHECK(st.samples == 2u, "al_look samples count == 2");
+    /* Backward wrap resets stale state */
+    CHECK(revo_al_look_sample(&st, 1u, 1000ull + f_ticks * 3, hz) == 0, "al_look wrap reset returns 0");
+    CHECK(st.last_gpu_seq == 0 && st.look_label == 1u, "al_look wrap forgot stale gpu_seq");
+
+    /* Direct completion helper (multi-frame step <= 3) */
+    revo_al_look_on_done(&st, 5u, 1000ull + f_ticks * 4, hz);
+    const uint64_t prev_dt = st.gpu_dt_ns;
+    revo_al_look_on_done(&st, 7u, 1000ull + f_ticks * 6, hz);
+    CHECK(st.last_gpu_seq == 7u && st.gpu_dt_ns > 0 && st.gpu_dt_ns != prev_dt, "al_look_on_done 2-frame EWMA");
+    /* Overflow-safe ns conversion */
+    CHECK(revo_tsc_to_ns(0, 0) == 0, "revo_tsc_to_ns handles hz=0");
+    CHECK(revo_tsc_to_ns(hz * 2, hz) == 2000000000ull, "revo_tsc_to_ns 2s exact");
+}
+
+static void test_revo_hitch(void)
+{
+    const uint64_t hz = 1000000000ull; /* 1 tick = 1 ns for exact test math */
+    struct revo_hitch h;
+    revo_hitch_init(&h);
+    uint64_t t = 1000000000ull;
+
+    /* Baseline frame */
+    CHECK(revo_hitch_record(&h, t, hz, 0, 1, 0, 0, 1, 0) == 0, "hitch baseline");
+    /* Normal 33.3 ms gameplay frame */
+    t += 33333000ull;
+    CHECK(revo_hitch_record(&h, t, hz, 33, 2, 0, 0, 1, 0) == 0, "hitch normal 33ms");
+    /* Mild drop 40 ms with queue wait */
+    t += 40000000ull;
+    CHECK(revo_hitch_record(&h, t, hz, 73, 3, 0, 1, 1, 0) == 1, "hitch mild 40ms recorded");
+    CHECK((h.ring[0].flags & (REVO_HF_SEVERE | REVO_HF_QUEUE)) == REVO_HF_QUEUE, "mild flag QUEUE only");
+    /* Severe hitch 60 ms with reset epoch change + focus odd */
+    t += 60000000ull;
+    CHECK(revo_hitch_record(&h, t, hz, 133, 4, 0, 0, 2, 1) == 1, "hitch severe 60ms recorded");
+    CHECK((h.ring[1].flags & (REVO_HF_SEVERE | REVO_HF_RESET | REVO_HF_FOCUS)) ==
+              (REVO_HF_SEVERE | REVO_HF_RESET | REVO_HF_FOCUS),
+          "severe flags SEVERE|RESET|FOCUS");
+    /* Ignore suspend (> 2 s) */
+    t += 5000000000ull;
+    CHECK(revo_hitch_record(&h, t, hz, 5133, 5, 0, 0, 2, 0) == 0, "hitch >2s ignored");
+    /* Menu transition skips 2 settle frames and tags next frames MENU */
+    CHECK(revo_hitch_record(&h, t, hz, 5200, 6, 1, 0, 2, 0) == 0, "hitch in menu");
+    t += 16000000ull;
+    CHECK(revo_hitch_record(&h, t, hz, 5216, 7, 0, 0, 2, 0) == 0, "hitch exit menu frame 0");
+    t += 80000000ull;
+    CHECK(revo_hitch_record(&h, t, hz, 5296, 8, 0, 0, 2, 0) == 0, "hitch post-menu skip 1");
+    t += 80000000ull;
+    CHECK(revo_hitch_record(&h, t, hz, 5376, 9, 0, 0, 2, 0) == 0, "hitch post-menu skip 2");
+    t += 55000000ull;
+    CHECK(revo_hitch_record(&h, t, hz, 5431, 10, 0, 0, 2, 0) == 1, "hitch post-menu tagged frame");
+    CHECK((h.ring[2].flags & REVO_HF_MENU) != 0, "post-menu flag MENU set");
+    /* Formatter sanity */
+    char out[2048];
+    const size_t n = revo_hitch_format(&h, out, sizeof(out));
+    CHECK(n > 0 && strstr(out, "SEVERE,RESET,FOCUS") != NULL && strstr(out, "MENU") != NULL,
+          "hitch format includes summary & cause tags");
+    /* Ring wrap test (> 64 entries) */
+    for (int i = 0; i < 80; i++)
+    {
+        t += 52000000ull;
+        (void)revo_hitch_record(&h, t, hz, 6000u + (uint32_t)i * 52u, 100u + (uint32_t)i, 0, 0, 2, 0);
+    }
+    CHECK(h.ring_head == 83u, "ring wraps cleanly past 64");
+}
+
+struct fake_fence_ctx
+{
+    int alive;
+    int rd_rc;
+    uint64_t magic;
+};
+static int fake_alive_cb(pid_t, void *c) { return ((struct fake_fence_ctx *)c)->alive; }
+static int fake_rd_cb(pid_t, uint64_t, void *dst, size_t n, void *c)
+{
+    struct fake_fence_ctx *fc = (struct fake_fence_ctx *)c;
+    if (fc->rd_rc != 0)
+        return fc->rd_rc;
+    memcpy(dst, &fc->magic, n);
+    return 0;
+}
+
+static void test_revo_guard(void)
+{
+    struct revo_fence f;
+    revo_fence_arm(&f, 42, 0x1000ull, 0xdeadbeef12345678ull);
+    struct fake_fence_ctx fc = {1, 0, 0xdeadbeef12345678ull};
+    CHECK(revo_fence_allow(&f, fake_alive_cb, fake_rd_cb, &fc) == 1, "fence allows live valid magic");
+    /* Transient read error refuses write without permanently losing fence */
+    fc.rd_rc = -1;
+    CHECK(revo_fence_allow(&f, fake_alive_cb, fake_rd_cb, &fc) == 0 && f.lost == 0 && f.unread == 1,
+          "fence transient read failure");
+    fc.rd_rc = 0;
+    CHECK(revo_fence_allow(&f, fake_alive_cb, fake_rd_cb, &fc) == 1, "fence recovers after transient error");
+    /* Corrupted/unmapped magic permanently latches lost */
+    fc.magic = 0;
+    CHECK(revo_fence_allow(&f, fake_alive_cb, fake_rd_cb, &fc) == 0 && f.lost == 1, "fence catches bad magic");
+    fc.magic = 0xdeadbeef12345678ull;
+    CHECK(revo_fence_allow(&f, fake_alive_cb, fake_rd_cb, &fc) == 0, "fence stays permanently latched");
+    /* Dead pid latches lost */
+    revo_fence_arm(&f, 43, 0x2000ull, 0x55ull);
+    fc.alive = 0;
+    CHECK(revo_fence_allow(&f, fake_alive_cb, fake_rd_cb, &fc) == 0 && f.lost == 1, "fence catches dead pid");
+
+    /* Multi-thread stop hold */
+    struct revo_stop_passes sp = {};
+    revo_stop_pass(&sp, 1, 0);
+    CHECK(!revo_stop_held_now(&sp) && !revo_stop_held_final(&sp), "stop hold rejects running thread");
+    revo_stop_pass(&sp, 1, 2);
+    CHECK(!revo_stop_held_now(&sp) && revo_stop_held_final(&sp), "stop hold accepts SSTOP/SSLEEP at end");
+    revo_stop_pass(&sp, 1, 1);
+    CHECK(revo_stop_held_now(&sp) && revo_stop_held_final(&sp), "stop hold accepts all SSTOP immediately");
+    struct revo_stop_passes spu = {};
+    for (int i = 0; i < REVO_STOP_UNREAD; i++)
+        revo_stop_pass(&spu, 1, -1);
+    CHECK(revo_stop_unreadable(&spu) && revo_stop_held_final(&spu), "stop hold fallback after 10 unreadable passes");
+
+    /* 300-frame health & early crash fuse */
+    CHECK(!revo_launch_healthy(299L) && revo_launch_healthy(300L), "300-frame healthy threshold");
+    CHECK(revo_launch_unhealthy(1, 0, 0), "early crash after launch write trips fuse");
+    CHECK(revo_launch_unhealthy(1, 1, 0), "crash before 300 frames trips fuse");
+    CHECK(!revo_launch_unhealthy(1, 1, 1), "healthy >=300f launch clears fuse");
+    CHECK(!revo_launch_unhealthy(0, 0, 0), "unwritten launch does not trip fuse");
+}
+
+static int web_exchange(struct revo_web *w, const char *req, char *resp, size_t cap)
+{
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return -1;
+    struct sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)w->port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (struct sockaddr *)&a, sizeof(a)) != 0)
+    {
+        close(fd);
+        return -1;
+    }
+    const ssize_t sent = send(fd, req, strlen(req), 0);
+    if (sent <= 0)
+    {
+        close(fd);
+        return -1;
+    }
+    size_t got = 0;
+    for (int i = 0; i < 40; i++)
+    {
+        revo_web_wait_ms(w, 15u, 1, 1);
+        struct pollfd pfd = {fd, POLLIN, 0};
+        if (poll(&pfd, 1, 5) > 0 && (pfd.revents & (POLLIN | POLLHUP)))
+        {
+            const ssize_t r = recv(fd, resp + got, cap - 1 - got, 0);
+            if (r > 0)
+                got += (size_t)r;
+            else if (r == 0)
+                break;
+        }
+    }
+    resp[got] = '\0';
+    close(fd);
+    return (int)got;
+}
+
+static void test_revo_web(void)
+{
+    char tmpl[] = "/tmp/revofx-web-XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    CHECK(dir != NULL, "mkdtemp for WebUI test");
+    if (!dir)
+        return;
+    char ldir[256];
+    snprintf(ldir, sizeof(ldir), "%s/ps5-framegen-logs", dir);
+    (void)mkdir(ldir, 0777);
+    char hpath[320];
+    snprintf(hpath, sizeof(hpath), "%s/ps5-revo-hitch.txt", ldir);
+    FILE *hf = fopen(hpath, "w");
+    if (hf)
+    {
+        fputs("revo_hitch: frames=300 avg=33.3ms worst=36.0ms mild=0 severe=0\n", hf);
+        fclose(hf);
+    }
+
+    struct revo_web w;
+    CHECK(revo_web_init(&w, dir, 0) == 1 && w.port > 0, "WebUI binds ephemeral port");
+    char req[512], resp[8192];
+
+    /* 1. GET / serves HTML without PIN */
+    CHECK(web_exchange(&w, "GET / HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp)) > 0 &&
+              strstr(resp, "200 OK") && strstr(resp, "RevoFX V1.1"),
+          "WebUI GET / serves HTML");
+    /* 2. Missing PIN returns 401 */
+    CHECK(web_exchange(&w, "GET /api/state HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp)) > 0 &&
+              strstr(resp, "401 Unauthorized"),
+          "WebUI rejects missing PIN with 401");
+    /* 3. Valid PIN returns JSON state */
+    snprintf(req, sizeof(req), "GET /api/state?k=%s HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
+              strstr(resp, "200 OK") && strstr(resp, "\"game_running\":1") && strstr(resp, "revo_hitch: frames=300"),
+          "WebUI /api/state returns live JSON");
+    /* 4. POST /api/set toggles allowlisted switch */
+    snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=antilag&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
+              strstr(resp, "200 OK") && strstr(resp, "\"antilag\":1"),
+          "WebUI /api/set enables antilag");
+    /* 5. Reject path-traversal / non-allowlisted switch */
+    snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=../evil&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 && strstr(resp, "400 Bad Request"),
+          "WebUI rejects disallowed switch name");
+    /* 6. GET /api/log?f=hitch returns log contents */
+    snprintf(req, sizeof(req), "GET /api/log?k=%s&f=hitch HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
+              strstr(resp, "200 OK") && strstr(resp, "frames=300"),
+          "WebUI /api/log?f=hitch works");
+    /* 7. Brute-force lockout after 5 wrong PINs -> 429 */
+    for (int i = 0; i < 4; i++)
+        (void)web_exchange(&w, "GET /api/state?k=000000 HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp));
+    CHECK(web_exchange(&w, "GET /api/state?k=000000 HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp)) > 0 &&
+              strstr(resp, "429 Too Many Requests"),
+          "WebUI locks out after 5 wrong PINs");
+
+    revo_web_stop(&w);
+}
+
 int main(void)
 {
     test_revo_tables();
     test_revo_menu();
     test_revo_lodbias();
     test_revo_pace();
+    test_revo_antilag();
+    test_revo_hitch();
+    test_revo_guard();
+    test_revo_web();
     printf("revofx_test: %s (%d checks, %d failed)\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

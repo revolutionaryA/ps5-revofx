@@ -43,6 +43,7 @@
 #include "alloc_shared.h"
 #include "game_build.h" /* the game builds known; GB(address of 01.002.001) = its place in the running one */
 #include "proc_write.h"
+#include "revo_guard.h" /* RevoFX V1.1: exit write fence + multi-thread stop hold verification */
 #if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
 #include "lsfg_cache.h" /* LSFG 3.3 (12-21): the player's DXBC-only Lossless.dll -> a SPIR-V cache (native/dxbc2spv) */
 #endif
@@ -263,11 +264,68 @@ static int proc_stopped(pid_t pid) {
         return -1; /* gone */
     return ((struct kinfo_proc *)buf)->ki_stat == 4;
 }
+/* RevoFX V1.1 (from ps5-fgng loader/hold.h): verify every thread is stopped (1=all SSTOP, 2=all SSTOP/SSLEEP,
+ * 0=at least one running, -1=unreadable). */
+static int proc_threads_stopped(pid_t pid) {
+#ifdef KERN_PROC_INC_THREAD
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID | KERN_PROC_INC_THREAD, (int)pid};
+    static unsigned char buf[65536];
+    size_t len = sizeof(buf);
+    if (sysctl(mib, 4, buf, &len, NULL, 0) != 0 || len == 0)
+        return -1;
+    int saw = 0, sleep_only = 0;
+    for (size_t off = 0; off + sizeof(int) <= len;) {
+        const struct kinfo_proc *ki = (const struct kinfo_proc *)(buf + off);
+        if (ki->ki_structsize <= 0 || off + (size_t)ki->ki_structsize > len)
+            break;
+        if (ki->ki_pid == pid) {
+            saw++;
+            if (ki->ki_stat == 4) {
+                /* SSTOP */
+            } else if (ki->ki_stat == 3) {
+                sleep_only++; /* SSLEEP: may be blocked uninterruptibly in kernel */
+            } else {
+                return 0; /* running or runnable */
+            }
+        }
+        off += (size_t)ki->ki_structsize;
+    }
+    if (saw == 0)
+        return -1;
+    return sleep_only ? 2 : 1;
+#else
+    (void)pid;
+    return -1;
+#endif
+}
 static int rd(pid_t pid, uintptr_t addr, void *dst, size_t n) {
     memset(dst, 0, n);
     return mdbg_copyout(pid, (intptr_t)addr, dst, n);
 }
+static struct revo_fence g_revo_fence = {0, 0, 0, 0, 0, 0, 0};
+static int g_revo_fence_said = 0;
+static int fence_alive_cb(pid_t pid, void *ctx) {
+    (void)ctx;
+    if (pid <= 0)
+        return 0;
+    if (kill(pid, 0) != 0 && errno != EPERM)
+        return 0;
+    return proc_stopped(pid) != -1;
+}
+static int fence_rd_cb(pid_t pid, uint64_t at, void *dst, size_t n, void *ctx) {
+    (void)ctx;
+    return rd(pid, (uintptr_t)at, dst, n);
+}
 static int wr(pid_t pid, uintptr_t addr, const void *src, size_t n) {
+    if (g_revo_fence.at != 0 && pid == g_revo_fence.pid &&
+        !revo_fence_allow(&g_revo_fence, fence_alive_cb, fence_rd_cb, NULL)) {
+        if (g_revo_fence.lost && !g_revo_fence_said) {
+            g_revo_fence_said = 1;
+            out("revo_fence: game pid %d exiting or magic lost (checked %u, refused %u, unread %u) - refusing all further writes\n",
+                (int)pid, g_revo_fence.checked, g_revo_fence.refused, g_revo_fence.unread);
+        }
+        return -1;
+    }
     uint8_t back[64];
     if (n > sizeof(back))
         return -1;
@@ -282,9 +340,25 @@ static int wr(pid_t pid, uintptr_t addr, const void *src, size_t n) {
  * If rollback is non-NULL and a later write fails, any earlier writes are restored inside the same stop. */
 static int set_ptrs(pid_t pid, size_t n, const uintptr_t *at, const uint64_t *value, const uint64_t *rollback) {
     const int stopped = (kill(pid, SIGSTOP) == 0);
-    if (stopped)
-        for (int i = 0; i < 50 && proc_stopped(pid) != 1; i++)
+    struct revo_stop_passes sp = {0, 0, 0, 0};
+    if (stopped) {
+        for (int i = 0; i < 50; i++) {
+            const int fst = proc_stopped(pid);
+            if (fst < 0)
+                return -1; /* process gone */
+            const int th = (fst == 1) ? proc_threads_stopped(pid) : 0;
+            revo_stop_pass(&sp, fst == 1, th);
+            if (revo_stop_held_now(&sp))
+                break;
             sleep_ms(2);
+        }
+        if (!revo_stop_held_final(&sp)) {
+            out("revo_hold: pid %d did not fully stop (tries=%d unread=%d last=%d first=%d) - aborting write\n",
+                (int)pid, sp.tries, sp.unread, sp.last, sp.first);
+            (void)kill(pid, SIGCONT);
+            return -1;
+        }
+    }
     int r = 0;
     size_t done = 0;
     for (size_t k = 0; k < n; k++) {
@@ -705,7 +779,7 @@ static int switch_is_normal(const char *sw) {
                                        "m2inj.txt",   "pad.txt",      "preset-list.txt", "xml-list.txt", "uimask-ok.txt",
                                        "profile.txt", "preset-auto", "quiet",
                                        "status.txt",  "status.txt.tmp", /* the FG status file for overlays */
-                                       "lang-zh",     "lang", "lodbias-game"}; /* Language row & RevoFX LOD fallback */
+                                       "lang-zh",     "lang", "lodbias-game", "web-off"}; /* Language, LOD fallback, WebUI opt-out */
     static const char *const START[] = {"flow", "patch-", "xml-", "vp-", "profile-"}; /* vp-: VI-Patch picks, its files */
     for (size_t i = 0; i < sizeof(FG_SETTINGS) / sizeof(FG_SETTINGS[0]); i++)
         if (!strcmp(sw, FG_SETTINGS[i]))
@@ -962,7 +1036,10 @@ int main(void) {
             (int)pid, (unsigned long)(base ? rs.expanded : 0));
         return 1;
     }
-    out("launch hooked: pid %d, %lu display buffers\n", (int)pid, (unsigned long)rs.final_count);
+    revo_fence_arm(&g_revo_fence, pid, (uint64_t)(base + GB(VA_REG_DATA)), REG_MAGIC);
+    g_revo_fence_said = 0;
+    out("launch hooked: pid %d, %lu display buffers (exit fence armed at %#llx)\n",
+        (int)pid, (unsigned long)rs.final_count, (unsigned long long)(base + GB(VA_REG_DATA)));
     watch_registrations(pid, base, "at launch"); /* item 62: the first one, as a baseline */
     if (!wait_for_world(pid, base)) {
         out("ps5-fg: done\n");

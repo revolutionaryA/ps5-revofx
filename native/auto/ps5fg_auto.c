@@ -37,6 +37,8 @@
 #include <ps5/klog.h>
 
 #include "../one/game_build.h" /* the title ids known */
+#include "../one/revo_guard.h" /* RevoFX V1.1: 300-frame health & early crash fuse */
+#include "revo_web.h"          /* RevoFX V1.1: zero-thread, zero-malloc phone LAN WebUI (:6160) */
 #define AUTHID_DEBUGGER UINT64_C(0x4800000000010003)
 #define LOG_PATH "/data/viceFx/ps5-framegen-logs/ps5-fg-auto.txt"
 #define AUTO_LOCK "/data/viceFx/ps5-fg-auto.pid"
@@ -177,6 +179,7 @@ static long run_flips(void) {
         return -1;
     return strtol(buf + 6, NULL, 10);
 }
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
 /* generated frames so far, from the module's run log ("... gen=N ..." on its first line); -1 = not there yet */
 static long run_generated(void) {
     char buf[1024];
@@ -185,6 +188,7 @@ static long run_generated(void) {
     const char *g = strstr(buf, " gen=");
     return g ? strtol(g + 5, NULL, 10) : -1;
 }
+#endif
 
 /* send the embedded payload to the local ELF loader */
 static int send_payload(void) {
@@ -281,9 +285,19 @@ static void check_stop(void) {
         exit(0);
     }
 }
+static struct revo_web g_web;
+static int g_web_game_running = 0;
+static int g_web_healthy = 0;
+
 static void nap(unsigned s) {
-    sleep(s);
-    check_stop();
+    const unsigned total_ms = s * 1000u;
+    unsigned elapsed = 0;
+    while (elapsed < total_ms) {
+        const unsigned step = (total_ms - elapsed) > 250u ? 250u : (total_ms - elapsed);
+        revo_web_wait_ms(&g_web, step, g_web_game_running, g_web_healthy);
+        elapsed += step;
+        check_stop();
+    }
 }
 
 #include "../one/sensors.inc" /* the stats overlay's readings (shared with the one payload, ps5fg.c) */
@@ -333,13 +347,36 @@ int main(void) {
         if (pthread_create(&th, NULL, sensors_thread, NULL) == 0) /* the stats overlay's readings */
             pthread_detach(th);
     }
+    const int web_rc = revo_web_init(&g_web, "/data/viceFx", REVO_WEB_PORT);
+    if (web_rc == 1)
+        logf_("RevoFX WebUI active on port %d (%s/?k=%s; info in /data/viceFx/revo-web.txt)\n",
+              g_web.port, g_web.addr[0] ? g_web.addr : "<ps5-ip>:6160", g_web.key);
+    else if (web_rc == 0)
+        logf_("RevoFX WebUI disabled (/data/viceFx/ps5-fg-web-off)\n");
+    else
+        logf_("RevoFX WebUI could not bind port %d (errno %d)\n", REVO_WEB_PORT, errno);
     logf_("resident (payload %zu bytes embedded)\n", (size_t)(g_payload_end - g_payload));
     printf("ps5-fg-auto: resident. Launch the game whenever you like; frame generation comes on by itself.\n"
            "Log: %s\n", LOG_PATH);
     fflush(stdout);
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    {
+        char nmsg[256];
+        if (g_web.active && g_web.addr[0])
+            snprintf(nmsg, sizeof(nmsg),
+                     "RevoFX V1.1 ready%s.\nWebUI: http://%s/?k=%s",
+                     was_off ? " (Auto-launch ON again)" : "", g_web.addr, g_web.key);
+        else
+            snprintf(nmsg, sizeof(nmsg),
+                     "RevoFX V1.1 ready%s.\nLaunch GTA VI whenever you like.",
+                     was_off ? " (Auto-launch ON again)" : "");
+        notify(nmsg);
+    }
+#else
     notify(was_off ? "Frame generation: automatic mode on (Auto-launch was OFF - on again).\nLaunch the game whenever "
                      "you like."
                    : "Frame generation: automatic mode on.\nLaunch the game whenever you like.");
+#endif
     for (unsigned cycle = 1;; cycle++) {
         if (find_game() > 0) {
             logf_("cycle %u: the game is running - waiting for it to close (frame generation arms with the game closed)\n",
@@ -410,14 +447,33 @@ int main(void) {
             nap(1);
         }
         logf_("cycle %u: the game started (pid %d)\n", cycle, (int)pid);
+        g_web_game_running = 1;
+        g_web_healthy = 0;
         int loaded = 0, healthy = 0, off = 0;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        int launch_wrote = 0;
+#endif
         while (find_game() == pid) {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+            if (!launch_wrote && (file_has(LOADER_LOG, "game patches:") || file_has(LOADER_LOG, "m2inj:")))
+                launch_wrote = 1;
+#endif
             if (!loaded && file_has(LOADER_LOG, "module loader returned 0")) {
                 loaded = 1;
                 touch(GUARD);
-                logf_("cycle %u: frame generation loaded\n", cycle);
+                logf_("cycle %u: RevoFX loaded (300-frame health guard active)\n", cycle);
             }
             if (loaded && !healthy) {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+                const long r = run_flips();
+                if (revo_launch_healthy(r)) {
+                    healthy = 1;
+                    off = 1;
+                    g_web_healthy = 1;
+                    (void)unlink(GUARD);
+                    logf_("cycle %u: RevoFX healthy (%ld real frames >= %ld)\n", cycle, r, REVO_HEALTHY_FRAMES);
+                }
+#else
                 /* generation switched off in the menu (gens0): no generated frames is expected, so judge the session
                  * by real frames - the module still counts them, and a bring-up crash still leaves the guard */
                 const int gens0 = exists("/data/viceFx/ps5-fg-gens0");
@@ -427,13 +483,24 @@ int main(void) {
                 if (gens0 ? r >= HEALTHY_GEN : (g >= HEALTHY_GEN || r >= HEALTHY_FLIPS)) {
                     healthy = 1;
                     off = gen_off;
+                    g_web_healthy = 1;
                     (void)unlink(GUARD);
                     logf_("cycle %u: frame generation running (%ld %s)\n", cycle, n,
                           gen_off ? "real frames, generation switched off" : "generated frames");
                 }
+#endif
             }
             nap(2);
         }
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        if (revo_launch_unhealthy(launch_wrote, loaded, healthy)) {
+            touch(GUARD);
+            logf_("cycle %u: RevoFX unhealthy exit (launch_wrote=%d loaded=%d healthy=%d) - next launch skips once\n",
+                  cycle, launch_wrote, loaded, healthy);
+        }
+#endif
+        g_web_game_running = 0;
+        g_web_healthy = 0;
         logf_("cycle %u: the game closed (frame generation %s)\n", cycle,
               healthy ? (off ? "ran, generation switched off" : "ran")
               : loaded ? "loaded but never ran properly - the next launch runs without it"

@@ -21,6 +21,11 @@
 static volatile bool g_al_on = false;
 static bool g_al_prev_on = false;
 
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+#include "revo_antilag.h"
+static struct revo_al_look g_revo_al_look = {0, 0, 0, 0, REVO_AL_DEFAULT_DT_NS, 0};
+#endif
+
 static volatile uint32_t g_al_lock = 0;
 static uint64_t g_al_last_gpu_seq = 0;
 static uint64_t g_al_last_gpu_tsc = 0;
@@ -64,6 +69,12 @@ static void antilag_on_gpu_done(uint32_t seq, uint64_t now)
 {
     while (__atomic_exchange_n(&g_al_lock, 1u, __ATOMIC_ACQUIRE))
         __asm__ volatile("pause");
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    revo_al_look_on_done(&g_revo_al_look, seq, now, g_tsc_hz);
+    g_al_last_gpu_seq = g_revo_al_look.last_gpu_seq;
+    g_al_last_gpu_tsc = g_revo_al_look.last_gpu_tsc;
+    g_al_gpu_dt_ns = g_revo_al_look.gpu_dt_ns;
+#else
     if (g_al_last_gpu_seq != 0 && (uint64_t)seq == g_al_last_gpu_seq + 1 && now > g_al_last_gpu_tsc)
     {
         const uint64_t dt_ns = TSC_NS(g_al_last_gpu_tsc, now);
@@ -72,11 +83,31 @@ static void antilag_on_gpu_done(uint32_t seq, uint64_t now)
     }
     g_al_last_gpu_seq = (uint64_t)seq;
     g_al_last_gpu_tsc = now;
+#endif
     __atomic_store_n(&g_al_lock, 0u, __ATOMIC_RELEASE);
 }
 
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+static void antilag_look_label(uint32_t label, uint64_t now)
+{
+    while (__atomic_exchange_n(&g_al_lock, 1u, __ATOMIC_ACQUIRE))
+        __asm__ volatile("pause");
+    if (revo_al_look_sample(&g_revo_al_look, label, now, g_tsc_hz))
+    {
+        g_al_last_gpu_seq = g_revo_al_look.last_gpu_seq;
+        g_al_last_gpu_tsc = g_revo_al_look.last_gpu_tsc;
+        g_al_gpu_dt_ns = g_revo_al_look.gpu_dt_ns;
+    }
+    __atomic_store_n(&g_al_lock, 0u, __ATOMIC_RELEASE);
+}
+#endif
+
 static void antilag_on_flip_entry(uint64_t t_entry, uint64_t seq_prev, uint32_t label_entry, uint64_t due_flip)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    if (label_entry != 0)
+        antilag_look_label(label_entry, t_entry);
+#endif
     /* Measure pad_ENTER (before sleep!) -> flip_entry(N), so ren_cpu_ns never shrinks when we sleep */
     const uint64_t enter_t = __atomic_load_n(&g_al_last_enter_tsc, __ATOMIC_ACQUIRE);
     if (enter_t != 0 && t_entry >= enter_t)
@@ -149,6 +180,12 @@ static void antilag_on_pad_pre(int32_t handle, bool menu_open)
         return;
     }
 
+    /* Read GPU marker first and feed passive tracker (zero polling wakeups in wait_label) */
+    const uint32_t lbl_now = al_read_label();
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    antilag_look_label(lbl_now, now);
+#endif
+
     /* Snapshot GPU timing state */
     while (__atomic_exchange_n(&g_al_lock, 1u, __ATOMIC_ACQUIRE))
         __asm__ volatile("pause");
@@ -159,7 +196,6 @@ static void antilag_on_pad_pre(int32_t handle, bool menu_open)
 
     /* 1. Predicted GPU completion time of in-flight frame `seq` */
     uint64_t pred_gpu_done = 0;
-    const uint32_t lbl_now = al_read_label();
     const int64_t in_flight = (int64_t)seq - (int64_t)lbl_now;
     if (in_flight >= 1 && gpu_seq != 0 && seq > gpu_seq && (seq - gpu_seq) <= 3 &&
         now >= gpu_tsc && TSC_NS(gpu_tsc, now) < 150000000ull &&
@@ -247,13 +283,25 @@ static void antilag_poll(void)
 static void antilag_counters_append(void)
 {
     flog("/data/viceFx/ps5-framegen-logs/ps5-lsfg-run.txt",
-         "antilag: %s (v3) sleeps %llu (gpu %llu fps %llu) avg_sleep_us %llu | ren_cpu_us %llu gpu_dt_us %llu "
-         "ft_us %llu margin_us %llu | early_wakes %llu bubbles %llu\n",
+         "antilag: %s (v3"
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+         " passive"
+#endif
+         ") sleeps %llu (gpu %llu fps %llu) avg_sleep_us %llu | ren_cpu_us %llu gpu_dt_us %llu "
+         "ft_us %llu margin_us %llu | early_wakes %llu bubbles %llu"
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+         " passive_looks %llu"
+#endif
+         "\n",
          g_al_on ? "ON" : "off", (unsigned long long)g_al_sleeps, (unsigned long long)g_al_gpu_limited,
          (unsigned long long)g_al_fps_limited,
          (unsigned long long)(g_al_sleeps ? (g_al_sleep_total_ns / 1000ull) / g_al_sleeps : 0ull),
          (unsigned long long)(g_al_ren_cpu_ns / 1000ull), (unsigned long long)(g_al_gpu_dt_ns / 1000ull),
          (unsigned long long)(g_al_ft_ewma_ns / 1000ull),
          (unsigned long long)((AL_BASE_MARGIN_NS + g_al_extra_margin_ns) / 1000ull),
-         (unsigned long long)g_al_early_gpu_wakes, (unsigned long long)g_al_bubbles);
+         (unsigned long long)g_al_early_gpu_wakes, (unsigned long long)g_al_bubbles
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+         , (unsigned long long)g_revo_al_look.samples
+#endif
+    );
 }

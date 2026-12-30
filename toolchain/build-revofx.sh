@@ -79,7 +79,7 @@ PS5_PAYLOAD_SDK="$TC/ps5-payload-sdk" LLVM_BIN="$LLVM_BIN" \
 
 echo "=== 5/5 building resident auto-launcher (ps5-revofx.elf) ==="
 PS5_PAYLOAD_SDK="$TC/ps5-payload-sdk" LLVM_BIN="$LLVM_BIN" \
-  PAYLOAD="$ONE/ps5-fg.elf" OUT="ps5-revofx.elf" bash "$AUTO/build.sh"
+  REVO_QUALITY_ONLY=1 PAYLOAD="$ONE/ps5-fg.elf" OUT="ps5-revofx.elf" bash "$AUTO/build.sh"
 
 cp "$AUTO/ps5-revofx.elf" "$DIST/ps5-revofx.elf"
 cp "$ONE/ps5-fg.elf" "$DIST/ps5-revofx-oneshot.elf"
