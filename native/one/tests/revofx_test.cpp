@@ -701,9 +701,9 @@ static void test_revo_budget(void)
     struct revo_budget_state st = {};
     const uint64_t cap = UINT64_C(5724) << 20;
     CHECK(revo_budget_update(&st, UINT64_C(4800) << 20, cap, 1, 0) == 0 && st.warn == 0 && st.pct == 83u,
-          "budget 83% no warn");
+          "budget 83pct no warn");
     CHECK(revo_budget_update(&st, UINT64_C(5500) << 20, cap, 1, 0) == 1 && st.warn == 1 && st.pct == 96u,
-          "budget 96% triggers warn");
+          "budget 96pct triggers warn");
     CHECK(revo_budget_update(&st, UINT64_C(5000) << 20, cap, 1, 1) == 0 && st.refused_total == 1 && st.warn == 1,
           "budget refused keeps warn");
     char fbuf[192];
