@@ -3929,6 +3929,22 @@
     [
       "Native film grain overlay.\nOFF by default for cleaner FSR4 output. Live.",
       "原生胶片颗粒。\n默认关闭，超分更清晰。即时生效。"
+    ],
+    [
+      "Chromatic aberr.",
+      "色差"
+    ],
+    [
+      "REVO-FX V2.2  ·  FSR4 30FPS",
+      "REVO-FX V2.2 · FSR4 30帧"
+    ],
+    [
+      "CORE UPSCALING & PACING",
+      "超分与帧率"
+    ],
+    [
+      "VRAM WARNING",
+      "显存预警"
     ]
   ],
   "patterns": [

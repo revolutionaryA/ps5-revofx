@@ -64,7 +64,7 @@
 #define MD_BUF_TPR 30u /* tiles in a display-buffer row (3840 / 128) */
 #ifndef MD_VERSION
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-#define MD_VERSION "REVOFX V2.1 · 30FPS"
+#define MD_VERSION "REVOFX V2.2 · 30FPS"
 #else
 #define MD_VERSION "V0.10 TEST 2"
 #endif
@@ -418,8 +418,13 @@ static const md_item MD_IT[IT_COUNT] = {
     {"⚡", "Auto-launch", 2, {"ON", "OFF"},
      "With the auto-launcher ELF. OFF: launches run without\nframe generation until it is started again."},
     /* the VI-Patch page (THIET-KE-VIPATCH-MENU.md 1.1): its way in is this row's page */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    {"◈", "XML patches", 0, {},
+     "VI-Patch's file and your own patches in the PS Patch\nSystem's XML format. Applied at the next launch."},
+#else
     {"◈", "VI-Patch & XML patches", 0, {},
      "VI-Patch's file and your own patches in the PS Patch\nSystem's XML format. Applied at the next launch."},
+#endif
     {"▦", "Output", 2, {"1440P", "4K"}, ""}, /* help: MD_OUT_HELP */
     {"◷", "Render resolution", 3, {"1440P", "1080P", "720P"}, /* from the launch render down (md_page_set) */
      "Below the output, the game’s TAA upscales: more fps, a\nsofter picture. Applies at once (a short hitch)."},
@@ -488,7 +493,7 @@ static const md_item MD_IT[IT_COUNT] = {
      "3D gameplay 30 fps; map & menus 60 fps (zero blackout).\n120HZ switches TV HDMI (~4 s blank). 30 ALL: next launch."},
     {"◐", "Vignette", 2, {"OFF", "GAME"},
      "Screen corner darkening (dark edges).\nOFF by default for a cleaner image. Live."},
-    {"◈", "Chromatic aberration", 2, {"OFF", "GAME"},
+    {"◈", "Chromatic aberr.", 2, {"OFF", "GAME"},
      "Color fringing on screen edges.\nOFF by default for sharper edges. Live."},
     {"░", "Film grain", 2, {"OFF", "GAME"},
      "Native film grain overlay.\nOFF by default for cleaner FSR4 output. Live."},
@@ -2344,7 +2349,7 @@ static void md_render(uint16_t *cv, const md_view &v)
             : v.page == 1 ? "VISUALS & SYSTEM"
             : v.page == MD_VP ? "VI-PATCH"
             : v.page == MD_VPG ? g_md_vp_title[g_md_vp_tset & 1]
-                               : "REVO-FX V2.1  ·  FSR4 30FPS",
+                               : "REVO-FX V2.2  ·  FSR4 30FPS",
 #else
             v.page == MD_TR ? "TRAINER"
             : MD_TR_IS_SUB(v.page) ? TR_SUB_TITLES[v.page - MD_TRP]

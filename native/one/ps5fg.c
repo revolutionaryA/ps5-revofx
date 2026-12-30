@@ -44,6 +44,7 @@
 #include "game_build.h" /* the game builds known; GB(address of 01.002.001) = its place in the running one */
 #include "proc_write.h"
 #include "revo_guard.h" /* RevoFX V1.1: exit write fence + multi-thread stop hold verification */
+#include "revo_budget.h" /* RevoFX V2.2: real GTA VI GPU VRAM budget telemetry (read-only + warning) */
 #if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
 #include "lsfg_cache.h" /* LSFG 3.3 (12-21): the player's DXBC-only Lossless.dll -> a SPIR-V cache (native/dxbc2spv) */
 #endif
@@ -1127,17 +1128,37 @@ int main(void) {
     if (r == 0 || r == 5)
         sensors_start(pid);
 #endif
-#if !ONE_60 /* RevoFX V2.1: keep look_install (live Vignette/CA/Grain); skip trainer & stab */
+#if !ONE_60 /* RevoFX V2.2: keep look_install (live Vignette/CA/Grain) + stab_install (native REVO-FX tab) */
 #if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     if (r == 0 || r == 5)
         trainer_install(pid, base);
 #endif
     if (r == 0 || r == 5)
         look_install(pid, base); /* live Vignette / CA / Film Grain on 01.003.001 (0x64b3f68) */
-#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     if (r == 0 || r == 5)
-        stab_install(pid, base); /* the settings tab: deferred to V2.2 */
+        stab_install(pid, base); /* native REVO-FX tab in GTA VI Pause -> Settings (ON by default) */
 #endif
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY && !ONE_60
+    /* RevoFX V2.2: decode GTA VI GPU VRAM budget counter addresses around gpumem line #5. */
+    static struct revo_budget_addrs g_rb_addrs = {};
+    static struct revo_budget_state g_rb_state = {};
+    if (r == 0 || r == 5) {
+        for (int gi = 0; gi < GP_COUNT; gi++) {
+            if (strcmp(GP_NOW[gi].id, "gpumem") == 0 && GP_NOW[gi].nlines > 5) {
+                const uint64_t site_va = base + (GP_NOW[gi].lines[5].addr - GP_BASE);
+                uint8_t win[96];
+                if (site_va > 32u && rd(pid, site_va - 32u, win, sizeof(win)) == 0 &&
+                    revo_budget_decode_site(site_va, base, win, sizeof(win), 32u, &g_rb_addrs)) {
+                    out("revo_budget: decoded in_use=%#llx on=%#llx refused=%#llx budget=%#llx\n",
+                        (unsigned long long)g_rb_addrs.in_use_va, (unsigned long long)g_rb_addrs.on_va,
+                        (unsigned long long)g_rb_addrs.refused_va, (unsigned long long)g_rb_addrs.budget_va);
+                } else {
+                    out("revo_budget: site decode skipped (fail-open)\n");
+                }
+                break;
+            }
+        }
+    }
 #endif
 #if !ONE_60 /* the 30->60 module has no apply hook to publish the inputs */
     if (r == 0 || r == 5)
@@ -1151,6 +1172,26 @@ int main(void) {
         trainer_install_poll(); /* F8.5: the Trainer's jump, once the launch has settled */
 #endif
         look_install_poll();    /* and the look tick's */
+#endif
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY && !ONE_60
+        if (g_rb_addrs.valid && (i % 4) == 0) {
+            uint64_t in_use = 0, budget = 0;
+            uint8_t on = 0, refused = 0;
+            if (rd(pid, g_rb_addrs.in_use_va, &in_use, 8) == 0 &&
+                rd(pid, g_rb_addrs.budget_va, &budget, 8) == 0 &&
+                rd(pid, g_rb_addrs.on_va, &on, 1) == 0 &&
+                rd(pid, g_rb_addrs.refused_va, &refused, 1) == 0) {
+                (void)revo_budget_update(&g_rb_state, in_use, budget, on, refused);
+                char bbuf[192];
+                const size_t bn = revo_budget_format(&g_rb_state, bbuf, sizeof(bbuf));
+                const int bfd = open(REVO_BUDGET_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0777);
+                if (bfd >= 0 && bn > 0) {
+                    (void)!write(bfd, bbuf, bn);
+                    close(bfd);
+                    (void)rename(REVO_BUDGET_FILE ".tmp", REVO_BUDGET_FILE);
+                }
+            }
+        }
 #endif
         sleep_ms(500);
     }
@@ -1190,6 +1231,30 @@ int main(void) {
         drop_armed_lock(); /* the launch is caught: an auto-launcher may arm the next payload while this one stays */
         nl_finish(&g_nl, 1); /* the log goes on until the game closes */
     }
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY && !ONE_60
+    if (g_rb_addrs.valid && !g_nl.on && !m3b3c_sbx_held()) {
+        drop_armed_lock();
+        while (proc_stopped(pid) >= 0) {
+            uint64_t in_use = 0, budget = 0;
+            uint8_t on = 0, refused = 0;
+            if (rd(pid, g_rb_addrs.in_use_va, &in_use, 8) == 0 &&
+                rd(pid, g_rb_addrs.budget_va, &budget, 8) == 0 &&
+                rd(pid, g_rb_addrs.on_va, &on, 1) == 0 &&
+                rd(pid, g_rb_addrs.refused_va, &refused, 1) == 0) {
+                (void)revo_budget_update(&g_rb_state, in_use, budget, on, refused);
+                char bbuf[192];
+                const size_t bn = revo_budget_format(&g_rb_state, bbuf, sizeof(bbuf));
+                const int bfd = open(REVO_BUDGET_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0777);
+                if (bfd >= 0 && bn > 0) {
+                    (void)!write(bfd, bbuf, bn);
+                    close(bfd);
+                    (void)rename(REVO_BUDGET_FILE ".tmp", REVO_BUDGET_FILE);
+                }
+            }
+            sleep_ms(2000);
+        }
+    }
+#endif
     return r;
 #endif
 }

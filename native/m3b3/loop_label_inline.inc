@@ -496,6 +496,7 @@ static void start_hk_thread(void)
 #include "cargloss.inc" /* glossy cars by program swap (route C, private branch): R3 + Up, /data/viceFx/ps5-fg-cargloss-* */
 #elif defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
 #include "revo_hdr_detect.h" /* RevoFX V2.1: standalone 10-bit HDR10 / 8-bit SDR display-buffer detection */
+#include "revo_rest.h"       /* RevoFX V2.2: Rest-Mode suspend warning & safe GPU drain */
 #endif
 #include "padhook.inc" /* remote camera control for unattended testing (/data/viceFx/ps5-framegen-logs/ps5-fg-pad.txt) */
 
@@ -613,6 +614,8 @@ __attribute__((target("avx2,clflushopt"))) static void frame_copy(void *dst, con
 #include "menu.inc" /* the in-game menu: pad hook, the /data switches, blended into every shown frame while open */
 #if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
 #include "stab.inc" /* the settings tab: the WindyFilm rows in the game's own Settings menu (/data/viceFx/ps5-fg-stab) */
+#else
+#include "revo_stab.inc" /* RevoFX V2.2: unified native REVO-FX tab in GTA VI Pause -> Settings (ON by default) */
 #endif
 
 /* ---- spacing of the flips inside one block (VRR-safe, no switch) ----
@@ -1692,6 +1695,8 @@ static void poll_live_switches(void)
     cg_poll(); /* cargloss.inc: the glossy-car mode, its tables and copies */
 #elif defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     revo_hdr_poll();
+    revo_rest_worker_poll(g_tsc_hz >= 1000u ? tsc() / (g_tsc_hz / 1000u) : 0u, g_vkdevice);
+    revo_stab_poll();
 #endif
     padhook_poll();
     antilag_poll();

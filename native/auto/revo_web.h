@@ -95,13 +95,14 @@ static const char *const k_revo_web_switches[] = {
     /* Emergency A5 overrides (hidden from in-game menu) */
     "fsr4-run-taa",
     "upscale-reset",
+    "stab-off",
 };
 #define REVO_WEB_NSWITCHES (sizeof(k_revo_web_switches) / sizeof(k_revo_web_switches[0]))
 
 static const char k_revo_web_html[] =
     "<!doctype html><html lang=zh><head><meta charset=utf-8>"
     "<meta name=viewport content='width=device-width,initial-scale=1'>"
-    "<title>RevoFX V2.1</title><style>"
+    "<title>RevoFX V2.2</title><style>"
     ":root{color-scheme:dark;--bg:#0b0e16;--card:#141a28;--bd:#27324a;--tx:#e8edf7;--mu:#8e9bb6;--ac:#4cc9f0;--ok:#34d399;--er:#f87171}"
     "*{box-sizing:border-box}body{margin:0;padding:12px;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--tx)}"
     "h1{margin:0 0 8px;font-size:18px;letter-spacing:.4px}h2{margin:0 0 8px;font-size:13px;color:var(--mu);text-transform:uppercase}"
@@ -116,7 +117,7 @@ static const char k_revo_web_html[] =
     ".st{font-size:12px;color:var(--mu)}.ok{color:var(--ok)}.er{color:var(--er)}"
     "input{width:110px;padding:5px 8px;border-radius:8px;border:1px solid var(--bd);background:#090c13;color:var(--tx)}"
     "</style></head><body>"
-    "<h1>RevoFX V2.1 <span class=st id=st>...</span></h1>"
+    "<h1>RevoFX V2.2 <span class=st id=st>...</span></h1>"
     "<div class=card><h2>Status / 实时状态</h2>"
     "<div id=pinbox style='display:none;margin-bottom:8px'>PIN: <input id=pin maxlength=6> <button class=btn onclick='savePin()'>OK</button></div>"
     "<div class=st id=info>Loading...</div><pre id=sum style='margin-top:8px;max-height:110px'></pre></div>"
@@ -134,8 +135,8 @@ static const char k_revo_web_html[] =
     "const G2=[['revo-vig-on','保留原版暗角 (默认关)'],['revo-ca-on','保留原版色差 (默认关)'],"
     "['revo-grain-on','保留原版胶片颗粒 (默认关)'],['patch-noblur','关闭动态模糊 (默认开)'],"
     "['patch-weather-off','关闭动态天气 (默认开)'],['patch-skipintro','跳过片头']];"
-    "const G3=[['fsr4-run-taa','应急: 不跳过原生 TAA'],['upscale-reset','应急: 重启重置超分']];"
-    "const LOGS=['hitch','run','fsr4','loader','auto'];let cur='hitch';"
+    "const G3=[['fsr4-run-taa','应急: 不跳过原生 TAA'],['upscale-reset','应急: 重启重置超分'],['stab-off','关闭原生暂停设置页']];"
+    "const LOGS=['hitch','budget','run','fsr4','loader','auto'];let cur='hitch';"
     "let K=new URLSearchParams(location.search).get('k')||localStorage.getItem('rk')||'';"
     "if(K)localStorage.setItem('rk',K);"
     "function savePin(){K=document.getElementById('pin').value.trim();localStorage.setItem('rk',K);refresh();}"
@@ -153,7 +154,7 @@ static const char k_revo_web_html[] =
     "const d=await r.json();"
     "document.getElementById('st').innerHTML=d.game_running?'<span class=ok>IN GAME</span>':'IDLE';"
     "document.getElementById('info').textContent='Health: '+(d.healthy?'OK (>=300f)':'Pending')+' · Port '+d.port;"
-    "document.getElementById('sum').textContent=(d.hitch||'no hitch log')+'\\n'+(d.run||'no run log');"
+    "document.getElementById('sum').textContent=(d.budget||'budget: pending')+'\\n'+(d.hitch||'no hitch log')+'\\n'+(d.run||'no run log');"
     "fillGrp('sw1',G1,d);fillGrp('sw2',G2,d);fillGrp('sw3',G3,d);"
     "document.getElementById('dl').href='/report.zip?k='+encodeURIComponent(K);"
     "}catch(e){document.getElementById('st').textContent='OFFLINE';}}"
@@ -444,18 +445,21 @@ static inline void revo_web_prep_reply(struct revo_web_client *cl, int code, con
 
 static inline void revo_web_build_state(struct revo_web *w, struct revo_web_client *cl,
                                         int game_running, int healthy, int64_t now) {
-    char p[256], hraw[384], rraw[384], hesc[512], resc[512];
+    char p[256], hraw[384], rraw[384], braw[256], hesc[512], resc[512], besc[384];
     snprintf(p, sizeof(p), "%s/ps5-framegen-logs/ps5-revo-hitch.txt", w->base_dir);
     revo_web_read_first_line(p, hraw, sizeof(hraw));
     revo_web_json_esc(hraw, hesc, sizeof(hesc));
     snprintf(p, sizeof(p), "%s/ps5-framegen-logs/ps5-lsfg-run.txt", w->base_dir);
     revo_web_read_first_line(p, rraw, sizeof(rraw));
     revo_web_json_esc(rraw, resc, sizeof(resc));
+    snprintf(p, sizeof(p), "%s/ps5-framegen-logs/ps5-revo-budget.txt", w->base_dir);
+    revo_web_read_first_line(p, braw, sizeof(braw));
+    revo_web_json_esc(braw, besc, sizeof(besc));
 
     size_t pos = 0;
     int n = snprintf(cl->body, sizeof(cl->body),
-                     "{\"game_running\":%d,\"healthy\":%d,\"port\":%d,\"hitch\":\"%s\",\"run\":\"%s\",\"switches\":{",
-                     game_running ? 1 : 0, healthy ? 1 : 0, w->port, hesc, resc);
+                     "{\"game_running\":%d,\"healthy\":%d,\"port\":%d,\"budget\":\"%s\",\"hitch\":\"%s\",\"run\":\"%s\",\"switches\":{",
+                     game_running ? 1 : 0, healthy ? 1 : 0, w->port, besc, hesc, resc);
     pos = n > 0 ? (size_t)n : 0;
     for (size_t i = 0; i < REVO_WEB_NSWITCHES && pos + 64 < sizeof(cl->body); i++) {
         snprintf(p, sizeof(p), "%s/ps5-fg-%s", w->base_dir, k_revo_web_switches[i]);
@@ -481,6 +485,8 @@ static inline int revo_web_switch_allowed(const char *sw) {
 static inline const char *revo_web_log_file(const char *tag) {
     if (strcmp(tag, "hitch") == 0)
         return "ps5-revo-hitch.txt";
+    if (strcmp(tag, "budget") == 0)
+        return "ps5-revo-budget.txt";
     if (strcmp(tag, "run") == 0)
         return "ps5-lsfg-run.txt";
     if (strcmp(tag, "fsr4") == 0)

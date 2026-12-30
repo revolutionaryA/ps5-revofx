@@ -33,6 +33,7 @@
 #include "../seriess_build.h"
 #include "../gamegfx_file.h"
 #include "../revo_guard.h"
+#include "../revo_budget.h"
 #include "../../auto/revo_web.h"
 #include "../../m3b3/lod_bias_math.h"
 #include "../../m3b3/revo_antilag.h"
@@ -41,6 +42,8 @@
 #define REVO_HOST_TEST 1
 #include "../../m3b3/revo_hdr_detect.h"
 #include "../../m3b3/revo_menu_v2.h"
+#include "../../m3b3/revo_rest.h"
+#include "../../m3b3/revo_stab.h"
 #include "../../m3b3/menu_draw.h"
 
 static int g_fails = 0;
@@ -486,8 +489,9 @@ static void test_revo_web(void)
 
     /* 1. GET / serves HTML without PIN */
     CHECK(web_exchange(&w, "GET / HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp)) > 0 &&
-              strstr(resp, "200 OK") && strstr(resp, "RevoFX V2.1") && strstr(resp, "fsr4-run-taa"),
-          "WebUI GET / serves V2.1 HTML");
+              strstr(resp, "200 OK") && strstr(resp, "RevoFX V2.2") && strstr(resp, "fsr4-run-taa") &&
+              strstr(resp, "stab-off"),
+          "WebUI GET / serves V2.2 HTML");
     /* 1b. Verify HTML fits comfortably in static response buffer without truncation */
     CHECK(strlen(k_revo_web_html) < 14000u, "WebUI HTML size %zu fits static buffer", strlen(k_revo_web_html));
     /* 2. Missing PIN returns 401 */
@@ -497,8 +501,9 @@ static void test_revo_web(void)
     /* 3. Valid PIN returns JSON state */
     snprintf(req, sizeof(req), "GET /api/state?k=%s HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
-              strstr(resp, "200 OK") && strstr(resp, "\"game_running\":1") && strstr(resp, "revo_hitch: frames=300"),
-          "WebUI /api/state returns live JSON");
+              strstr(resp, "200 OK") && strstr(resp, "\"game_running\":1") && strstr(resp, "\"budget\":") &&
+              strstr(resp, "revo_hitch: frames=300"),
+          "WebUI /api/state returns live JSON with budget");
     /* 4. POST /api/set toggles allowlisted switch */
     snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=antilag&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
@@ -595,6 +600,146 @@ static void test_revo_v2_helpers(void)
     CHECK(revo_hdr_vote_step(1, 0, &hdr, &votes) && hdr, "force HDR overrides immediately");
 }
 
+struct fake_rest_ctx
+{
+    int open_rc;
+    int poll_rc[2];
+    uint64_t val[2];
+};
+static int fake_rest_open(void *c, intptr_t *ef, const char *)
+{
+    struct fake_rest_ctx *fc = (struct fake_rest_ctx *)c;
+    if (fc->open_rc != 0)
+        return fc->open_rc;
+    *ef = 7;
+    return 0;
+}
+static int fake_rest_poll(void *c, intptr_t, uint64_t, unsigned, uint64_t *res)
+{
+    struct fake_rest_ctx *fc = (struct fake_rest_ctx *)c;
+    static int call = 0;
+    const int idx = (call++) & 1;
+    *res = fc->val[idx];
+    return fc->poll_rc[idx];
+}
+static int fake_rest_close(void *, intptr_t) { return 0; }
+
+static void test_revo_rest(void)
+{
+    struct fake_rest_ctx fc = {0, {0, (int)REVO_REST_EBUSY}, {1000u, 0u}};
+    struct revo_rest_ops ops = {&fc, fake_rest_open, fake_rest_poll, fake_rest_close};
+    struct revo_rest_mon m;
+    revo_rest_init(&m, &ops);
+    CHECK(m.state == REVO_REST_RUNNING, "rest init RUNNING");
+    CHECK(revo_rest_poll(&m, 100u) == REVO_REST_RUNNING && m.seen_ok == 1, "rest normal EBUSY status -> RUNNING");
+    /* Suspend bit triggers SUSPENDING */
+    fc.poll_rc[1] = 0;
+    fc.val[1] = 0x40000ull;
+    CHECK(revo_rest_poll(&m, 200u) == REVO_REST_SUSPENDING && m.pause_count == 1, "rest suspend bit -> SUSPENDING");
+    /* Back to normal -> RESUMING -> RUNNING */
+    fc.val[1] = 0u;
+    CHECK(revo_rest_poll(&m, 300u) == REVO_REST_RESUMING, "rest cleared -> RESUMING");
+    CHECK(revo_rest_poll(&m, 400u) == REVO_REST_RUNNING, "rest resumed -> RUNNING");
+    /* Lock 2: persistent false alarm >= 3000 ms adds offending bit to ignored_bits and resumes */
+    fc.val[1] = 0x80000ull;
+    CHECK(revo_rest_poll(&m, 1000u) == REVO_REST_SUSPENDING, "rest warn starts");
+    CHECK(revo_rest_poll(&m, 3999u) == REVO_REST_SUSPENDING, "rest warn holds before 3000ms");
+    CHECK(revo_rest_poll(&m, 4000u) == REVO_REST_RUNNING && (m.ignored_bits & 0x80000ull),
+          "rest Lock 2 ignores spurious bit after 3000ms");
+    /* Lock 1: 8 weird init reads disable monitor */
+    struct fake_rest_ctx fc1 = {0, {0, 0}, {999u, 0u}};
+    struct revo_rest_ops ops1 = {&fc1, fake_rest_open, fake_rest_poll, fake_rest_close};
+    struct revo_rest_mon m1;
+    revo_rest_init(&m1, &ops1);
+    for (int i = 0; i < 7; i++)
+        CHECK(revo_rest_poll(&m1, (uint64_t)i) == REVO_REST_RUNNING, "Lock 1 tolerates %d", i + 1);
+    CHECK(revo_rest_poll(&m1, 8u) == REVO_REST_UNSUPPORTED && m1.disabled_weird == 1, "Lock 1 disables at 8th");
+    /* Fail-open when flags unavailable */
+    struct fake_rest_ctx fcf = {-1, {0, 0}, {0u, 0u}};
+    struct revo_rest_ops opsf = {&fcf, fake_rest_open, fake_rest_poll, fake_rest_close};
+    struct revo_rest_mon mf;
+    revo_rest_init(&mf, &opsf);
+    CHECK(mf.state == REVO_REST_UNSUPPORTED && revo_rest_poll(&mf, 10u) == REVO_REST_UNSUPPORTED,
+          "rest fail-open when unavailable");
+}
+
+static void test_revo_budget(void)
+{
+    /* Synthetic x86-64 code window around site_va = base + 0x08880de4 (mov_off = 32) */
+    const uint64_t base = 0x00400000ull;
+    const uint64_t site_va = base + 0x08880de4ull;
+    const uint64_t win_va = site_va - 32u;
+    const uint64_t want_in_use = base + 0x0e55d3a0ull;
+    const uint64_t want_on = base + 0x0e55d398ull;
+    const uint64_t want_refused = base + 0x0e55d390ull;
+    uint8_t code[96];
+    memset(code, 0x90, sizeof(code));
+    /* at off 8: 48 03 15 <disp32> */
+    const int32_t d_in = (int32_t)(want_in_use - (win_va + 8u + 7u));
+    code[8] = 0x48; code[9] = 0x03; code[10] = 0x15;
+    memcpy(&code[11], &d_in, 4);
+    /* at off 18: 80 3d <disp32> 00 */
+    const int32_t d_on = (int32_t)(want_on - (win_va + 18u + 7u));
+    code[18] = 0x80; code[19] = 0x3d;
+    memcpy(&code[20], &d_on, 4);
+    code[24] = 0x00;
+    /* at off 48: c6 05 <disp32> 01 */
+    const int32_t d_ref = (int32_t)(want_refused - (win_va + 48u + 7u));
+    code[48] = 0xc6; code[49] = 0x05;
+    memcpy(&code[50], &d_ref, 4);
+    code[54] = 0x01;
+
+    struct revo_budget_addrs a;
+    CHECK(revo_budget_decode_site(site_va, base, code, sizeof(code), 32u, &a) == 1, "budget decoder succeeds");
+    CHECK(a.in_use_va == want_in_use && a.on_va == want_on && a.refused_va == want_refused && a.budget_va == site_va,
+          "budget decoded exact RVAs");
+    /* Fail-open on blank/mismatched bytes */
+    memset(code, 0x90, sizeof(code));
+    CHECK(revo_budget_decode_site(site_va, base, code, sizeof(code), 32u, &a) == 0 && a.valid == 0,
+          "budget decoder fails open on mismatch");
+    /* State update & warning rules */
+    struct revo_budget_state st = {};
+    const uint64_t cap = UINT64_C(5724) << 20;
+    CHECK(revo_budget_update(&st, UINT64_C(4800) << 20, cap, 1, 0) == 0 && st.warn == 0 && st.pct == 83u,
+          "budget 83% no warn");
+    CHECK(revo_budget_update(&st, UINT64_C(5500) << 20, cap, 1, 0) == 1 && st.warn == 1 && st.pct == 96u,
+          "budget 96% triggers warn");
+    CHECK(revo_budget_update(&st, UINT64_C(5000) << 20, cap, 1, 1) == 0 && st.refused_total == 1 && st.warn == 1,
+          "budget refused keeps warn");
+    char fbuf[192];
+    CHECK(revo_budget_format(&st, fbuf, sizeof(fbuf)) > 0 &&
+              strstr(fbuf, "peak=5500MiB") && strstr(fbuf, "budget=5724MiB") && strstr(fbuf, "refused=1"),
+          "budget format ok");
+}
+
+static void test_revo_stab(void)
+{
+    static revo_stab_state st = {};
+    const void *vt[16] = {};
+    int picks[REVO_STAB_NROWS] = {3, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1, 3, 0};
+    revo_stab_build(st, vt, picks, nullptr);
+    CHECK(REVO_STAB_NROWS == 15 && REVO_STAB_NROWS <= REVO_STAB_TAB_ROWS, "revo_stab 15 rows <= 28");
+    CHECK(st.L.n > 20u && st.L.n < REVO_STAB_LAB_MAX, "revo_stab labels registered");
+    CHECK(revo_stab_pool_sane(0x20000ull, 80u, 10u) && !revo_stab_pool_sane(0x100ull, 80u, 10u),
+          "revo_stab pool sanity");
+    CHECK(revo_stab_page_fits(80u, 0u, REVO_STAB_NROWS, 2, 2u), "15 rows fit 80-slot pool");
+    CHECK(!revo_stab_page_fits(20u, 0u, REVO_STAB_NROWS, 2, 2u), "15 rows refused on tiny 20-slot pool");
+    /* Attribute getter round-trip */
+    const revo_stab_ids ids = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    const uint32_t *pg = revo_stab_attr_get(&st.row[0].attr, 1u, ids);
+    const uint32_t *sec = revo_stab_attr_get(&st.row[0].attr, 2u, ids);
+    CHECK(pg && *pg == REVO_STAB_PAGE && sec && *sec == REVO_STAB_SEC_CORE, "attr getter exact");
+    /* Bidirectional sync: game-side change wins */
+    st.row[RS_RCAS].value = st.row[RS_RCAS].min_hash + 3u;
+    uint32_t ch = revo_stab_sync_step(st, picks);
+    CHECK(ch == (1u << RS_RCAS) && picks[RS_RCAS] == 3, "game-side change synced to picks");
+    /* Module-side change pushed to native row */
+    picks[RS_VIGNETTE] = 1;
+    ch = revo_stab_sync_step(st, picks);
+    CHECK(ch == 0u && st.row[RS_VIGNETTE].value == st.row[RS_VIGNETTE].min_hash + 1u,
+          "module-side change pushed to native UI");
+}
+
 int main(void)
 {
     test_revo_tables();
@@ -607,6 +752,9 @@ int main(void)
     test_revo_web();
     test_revo_load_ui();
     test_revo_v2_helpers();
+    test_revo_rest();
+    test_revo_budget();
+    test_revo_stab();
     printf("revofx_test: %s (%d checks, %d failed)\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

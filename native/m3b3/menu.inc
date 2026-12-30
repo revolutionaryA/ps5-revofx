@@ -4121,6 +4121,42 @@ static void menu_poll(void)
 #if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     wf_light_poll(); /* WINDYLIGHTING's Lighting row: tclight.inc's state after tc_poll's look */
     cg_row_poll();   /* ADVANCED · CARS's Glossy cars row: the worker's mode (cargloss.inc) */
+#else
+    /* RevoFX V2.2: lightweight VRAM budget warning banner (read-only: NEVER auto-downgrades). */
+    {
+        static uint64_t s_bw_poll_t = 0, s_bw_last_warn_t = 0;
+        const uint64_t bnow = tsc();
+        if (s_bw_poll_t == 0 || TSC_NS(s_bw_poll_t, bnow) >= 2000000000ull)
+        {
+            s_bw_poll_t = bnow;
+            char bbuf[192];
+            const ssize_t bn = menu_read_file("/data/viceFx/ps5-framegen-logs/ps5-revo-budget.txt", bbuf, sizeof(bbuf) - 1);
+            if (bn > 0)
+            {
+                bbuf[bn] = '\0';
+                unsigned pct = 0, refused = 0, warn = 0;
+                const char *pp = strstr(bbuf, "pct=");
+                const char *pr = strstr(bbuf, "refused=");
+                const char *pw = strstr(bbuf, "warn=");
+                if (pp)
+                    pct = (unsigned)strtoul(pp + 4, nullptr, 10);
+                if (pr)
+                    refused = (unsigned)strtoul(pr + 8, nullptr, 10);
+                if (pw)
+                    warn = (unsigned)strtoul(pw + 5, nullptr, 10);
+                if (warn && (s_bw_last_warn_t == 0 || TSC_NS(s_bw_last_warn_t, bnow) >= 60000000000ull))
+                {
+                    s_bw_last_warn_t = bnow;
+                    char l2[40];
+                    if (refused > 0)
+                        snprintf(l2, sizeof(l2), "REFUSED:%u - TRY 1080P/2K", refused);
+                    else
+                        snprintf(l2, sizeof(l2), "%u%% USED - TRY 1080P/2K", pct);
+                    menu_note("VRAM WARNING", l2, 5000);
+                }
+            }
+        }
+    }
 #endif
     const bool open = g_menu_open;
     if (!g_menu_pad_logged && g_menu_install_t && TSC_NS(g_menu_install_t, tsc()) > 20000000000ull)

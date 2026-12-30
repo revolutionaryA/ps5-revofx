@@ -1996,6 +1996,10 @@ static void f4_apply_before(uint64_t b)
  * cut: the game's own history reset, a field-of-view jump or a resize */
 static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    if (__atomic_load_n(&g_revo_rest_paused, __ATOMIC_ACQUIRE))
+        return; /* RevoFX V2.2: GPU draining for Rest Mode */
+#endif
     if (b != MV_OBJ_FALLBACK || !mv_plausible(b) || !inputs_ok)
         return;
     const uint64_t call = g_f4c.calls + 1u;

@@ -24,6 +24,22 @@ static void stab_io_log(void *ctx, const char *line) {
 
 static void stab_install(pid_t pid, uintptr_t base) {
     char t[16];
+    uint32_t mode = STAB_MODE_OFF;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    struct stat off_st;
+    if (stat("/data/viceFx/ps5-fg-stab-off", &off_st) == 0) {
+        out("settings tab: disabled (/data/viceFx/ps5-fg-stab-off)\n");
+        return;
+    }
+    const int sfd = open(STAB_SWITCH_FILE, O_RDONLY);
+    if (sfd < 0) {
+        mode = STAB_MODE_ON; /* RevoFX V2.2: unified REVO-FX native Settings tab ON by default */
+    } else {
+        const ssize_t sn = read(sfd, t, sizeof(t));
+        close(sfd);
+        mode = stab_mode_parse(t, sn > 0 ? (size_t)sn : 0u);
+    }
+#else
     const int sfd = open(STAB_SWITCH_FILE, O_RDONLY);
     if (sfd < 0) {
         out("settings tab: no %s - the game's Settings menu is not touched\n", STAB_SWITCH_FILE);
@@ -31,7 +47,8 @@ static void stab_install(pid_t pid, uintptr_t base) {
     }
     const ssize_t sn = read(sfd, t, sizeof(t));
     close(sfd);
-    const uint32_t mode = stab_mode_parse(t, sn > 0 ? (size_t)sn : 0u);
+    mode = stab_mode_parse(t, sn > 0 ? (size_t)sn : 0u);
+#endif
     if (!stab_mode_wants(mode)) {
         out("settings tab: %s says off - the game's Settings menu is not touched\n", STAB_SWITCH_FILE);
         return;

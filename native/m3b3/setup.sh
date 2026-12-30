@@ -357,6 +357,9 @@ cp "$M3/revo_antilag.h" /tmp/revo_antilag.h # RevoFX V1.1: passive zero-polling 
 cp "$M3/revo_hitch.h" /tmp/revo_hitch.h   # RevoFX V1.1: 30fps frame-time hitch attribution ring buffer (host-tested)
 cp "$M3/revo_hdr_detect.h" /tmp/revo_hdr_detect.h # RevoFX V2.1: standalone HDR10/SDR display detector (host-tested)
 cp "$M3/revo_menu_v2.h" /tmp/revo_menu_v2.h       # RevoFX V2.1: minimal 2-page single-source-of-truth defs (host-tested)
+cp "$M3/revo_rest.h" /tmp/revo_rest.h             # RevoFX V2.2: Rest-Mode suspend warning & safe GPU drain (host-tested)
+cp "$M3/revo_stab.h" /tmp/revo_stab.h             # RevoFX V2.2: unified native REVO-FX Settings tab (host-tested)
+cp "$M3/revo_stab.inc" /tmp/revo_stab.inc         # RevoFX V2.2: native REVO-FX tab thunks & bidirectional sync
 cp "$M3/fg_down.h" /tmp/fg_down.h         # option C: MOTION's size gate + pass 0's downsample math (tests/fg_down_test.cpp)
 cp "$M3/mvview.inc" /tmp/mvview.inc       # the motion-vector view (included only with G6_MVVIEW=1)
 cp "$M3/upscale_live.inc" /tmp/upscale_live.inc # the live render resolution (included by mvview.inc)
