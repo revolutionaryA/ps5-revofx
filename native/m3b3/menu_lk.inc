@@ -87,7 +87,7 @@ static void lk_load(void)
     g_lk = v;
     g_lk_ps.state = lk_state(false, false, false, lk_is_stock(v));
     lk_save(v);
-    flog(LK_LOG, "RevoFX V2.2 visuals: thunk %p, shared %p%s; hook %s; vig=%s ca=%s grain=%s (%u entries)\n",
+    flog(LK_LOG, "RevoFX V2.3 visuals: thunk %p, shared %p%s; hook %s; vig=%s ca=%s grain=%s (%u entries)\n",
          (void *)&lk_thunk, (void *)&g_lk_shared, thunk_ok ? "" : " (NOT written)",
          need_hook ? "ON (live Timecycle)" : "OFF (all game original)",
          v.gvig ? "GAME" : "OFF", v.glens ? "GAME" : "OFF", v.ggrain ? "GAME" : "OFF", entries);

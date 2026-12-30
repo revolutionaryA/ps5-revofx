@@ -64,7 +64,7 @@
 #define MD_BUF_TPR 30u /* tiles in a display-buffer row (3840 / 128) */
 #ifndef MD_VERSION
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-#define MD_VERSION "REVOFX V2.2 · 30FPS"
+#define MD_VERSION "REVOFX V2.3 · 30FPS"
 #else
 #define MD_VERSION "V0.10 TEST 2"
 #endif
@@ -2349,7 +2349,7 @@ static void md_render(uint16_t *cv, const md_view &v)
             : v.page == 1 ? "VISUALS & SYSTEM"
             : v.page == MD_VP ? "VI-PATCH"
             : v.page == MD_VPG ? g_md_vp_title[g_md_vp_tset & 1]
-                               : "REVO-FX V2.2  ·  FSR4 30FPS",
+                               : "REVO-FX V2.3  ·  FSR4 30FPS",
 #else
             v.page == MD_TR ? "TRAINER"
             : MD_TR_IS_SUB(v.page) ? TR_SUB_TITLES[v.page - MD_TRP]

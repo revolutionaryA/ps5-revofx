@@ -1092,7 +1092,7 @@ int main(void) {
     }
     watch_registrations(pid, base, "before the module load");
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    step("RevoFX V2.2: loading FSR4...\nZero blackout - see top-right progress card.");
+    step("RevoFX V2.3: loading FSR4...\nZero blackout - see top-right progress card.");
 #else
     step("Frame generation is loading.\nIt takes up to a minute. Keep playing, do not close the game.");
 #endif

@@ -489,9 +489,10 @@ static void test_revo_web(void)
 
     /* 1. GET / serves HTML without PIN */
     CHECK(web_exchange(&w, "GET / HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp)) > 0 &&
-              strstr(resp, "200 OK") && strstr(resp, "RevoFX V2.2") && strstr(resp, "fsr4-run-taa") &&
-              strstr(resp, "stab-off"),
-          "WebUI GET / serves V2.2 HTML");
+              strstr(resp, "200 OK") && strstr(resp, "RevoFX V2.3") && strstr(resp, "fsr4-run-taa") &&
+              strstr(resp, "stab-off") && strstr(resp, "vkdbg") && strstr(resp, "nocache") &&
+              strstr(resp, "/api/cache-clear"),
+          "WebUI GET / serves V2.3 HTML");
     /* 1b. Verify HTML fits comfortably in static response buffer without truncation */
     CHECK(strlen(k_revo_web_html) < 14000u, "WebUI HTML size %zu fits static buffer", strlen(k_revo_web_html));
     /* 2. Missing PIN returns 401 */
@@ -501,9 +502,9 @@ static void test_revo_web(void)
     /* 3. Valid PIN returns JSON state */
     snprintf(req, sizeof(req), "GET /api/state?k=%s HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
-              strstr(resp, "200 OK") && strstr(resp, "\"game_running\":1") && strstr(resp, "\"budget\":") &&
-              strstr(resp, "revo_hitch: frames=300"),
-          "WebUI /api/state returns live JSON with budget");
+              strstr(resp, "200 OK") && strstr(resp, "\"game_running\":1") && strstr(resp, "\"cache\":") &&
+              strstr(resp, "\"budget\":") && strstr(resp, "revo_hitch: frames=300"),
+          "WebUI /api/state returns live JSON with cache and budget");
     /* 4. POST /api/set toggles allowlisted switch */
     snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=antilag&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
@@ -520,6 +521,33 @@ static void test_revo_web(void)
     snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=fsr4-run-taa&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 && strstr(resp, "200 OK") && strstr(resp, "\"fsr4-run-taa\":1"),
           "WebUI allows emergency fsr4-run-taa");
+    /* 5c. V2.3 cache switches & POST /api/cache-clear auth + selective cleanup */
+    snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=vkdbg&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 && strstr(resp, "200 OK") && strstr(resp, "\"vkdbg\":1"),
+          "WebUI allows vkdbg");
+    snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=nocache&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 && strstr(resp, "200 OK") && strstr(resp, "\"nocache\":1"),
+          "WebUI allows nocache");
+    {
+        char cdir[256], cbin[384], ckeep[384];
+        snprintf(cdir, sizeof(cdir), "%s/ps5-shader-cache", dir);
+        (void)mkdir(cdir, 0777);
+        snprintf(cbin, sizeof(cbin), "%s/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.bin", cdir);
+        snprintf(ckeep, sizeof(ckeep), "%s/keep.txt", cdir);
+        FILE *f1 = fopen(cbin, "wb");
+        if (f1) { fputs("abcd", f1); fclose(f1); }
+        FILE *f2 = fopen(ckeep, "wb");
+        if (f2) { fputs("stay", f2); fclose(f2); }
+        CHECK(web_exchange(&w, "POST /api/cache-clear HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp)) > 0 &&
+                  strstr(resp, "401 Unauthorized"),
+              "WebUI /api/cache-clear rejects missing PIN with 401");
+        snprintf(req, sizeof(req), "POST /api/cache-clear?k=%s HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+        CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
+                  strstr(resp, "200 OK") && strstr(resp, "\"cleared\":1"),
+              "WebUI /api/cache-clear deletes cached shader bin");
+        struct stat st;
+        CHECK(stat(cbin, &st) != 0 && stat(ckeep, &st) == 0, "WebUI /api/cache-clear preserves unrelated file");
+    }
     /* 6. GET /api/log?f=hitch returns log contents */
     snprintf(req, sizeof(req), "GET /api/log?k=%s&f=hitch HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
@@ -740,6 +768,79 @@ static void test_revo_stab(void)
           "module-side change pushed to native UI");
 }
 
+static void test_revo_cache(void)
+{
+    const char *good_bin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.bin";
+    const char *good_tmp = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.bin.123.tmp";
+    CHECK(revo_cache_is_bin_name(good_bin) == 1, "valid 64-hex .bin accepted");
+    CHECK(revo_cache_is_bin_name(good_tmp) == 0, ".tmp rejected as .bin");
+    CHECK(revo_cache_is_bin_name("../0123456789abcdef.bin") == 0, "traversal rejected");
+    CHECK(revo_cache_is_bin_name("foo/bar.bin") == 0, "slash rejected");
+    CHECK(revo_cache_is_bin_name("notes.txt") == 0, "non-hex text rejected");
+    CHECK(revo_cache_is_bin_name("0123456789abcdef.bin") == 0, "short hex rejected");
+    CHECK(revo_cache_is_bin_name("zzzz456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.bin") == 0,
+          "non-hex digit rejected");
+    CHECK(revo_cache_is_clearable_name(good_bin) == 1 && revo_cache_is_clearable_name(good_tmp) == 1,
+          "clearable accepts .bin and .bin.<pid>.tmp");
+    CHECK(revo_cache_is_clearable_name("../x.bin.1.tmp") == 0 && revo_cache_is_clearable_name("keep.txt") == 0,
+          "clearable rejects traversal and unrelated files");
+
+    CHECK(revo_cache_arena_bytes(14u, 1) == (size_t)REVO_CACHE_WARM_ARENA_BYTES, "warm cache uses 2 MiB arena");
+    CHECK(revo_cache_arena_bytes(13u, 1) == (size_t)REVO_CACHE_COLD_ARENA_BYTES, "cold cache uses 48 MiB arena");
+    CHECK(revo_cache_arena_bytes(20u, 0) == (size_t)REVO_CACHE_COLD_ARENA_BYTES, "disabled cache uses 48 MiB arena");
+
+    CHECK(revo_vk_is_suppressed_dbg_path("/data/ps5-lsfg-dbg.txt", 0) == 1 &&
+              revo_vk_is_suppressed_dbg_path("/data/ps5-isa.txt", 0) == 1 &&
+              revo_vk_is_suppressed_dbg_path("/data/ps5-isa-all.txt", 0) == 1,
+          "debug dumps suppressed by default");
+    CHECK(revo_vk_is_suppressed_dbg_path("/data/ps5-lsfg-dbg.txt", 1) == 0 &&
+              revo_vk_is_suppressed_dbg_path("/data/ps5-isa.txt", 1) == 0 &&
+              revo_vk_is_suppressed_dbg_path("/data/ps5-isa-all.txt", 1) == 0,
+          "debug dumps allowed with vkdbg");
+    CHECK(revo_vk_is_suppressed_dbg_path("/data/viceFx/ps5-shader-cache/abc.bin", 0) == 0 &&
+              revo_vk_is_suppressed_dbg_path("/data/ps5-hang", 0) == 0,
+          "cache and hang dump never suppressed");
+
+    CHECK(revo_cache_burst_continue(1u, 4u, 3u) == 1 && revo_cache_burst_continue(15u, 11u, 19u) == 1,
+          "burst continues within budget");
+    CHECK(revo_cache_burst_continue(16u, 16u, 1u) == 0 && revo_cache_burst_continue(1u, 12u, 5u) == 0 &&
+              revo_cache_burst_continue(1u, 5u, 20u) == 0,
+          "burst stops on miss, time budget, or step cap");
+
+    char tmpl[] = "/tmp/revofx-cache-XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    CHECK(dir != NULL, "mkdtemp for cache test");
+    if (!dir)
+        return;
+    for (int i = 0; i < 15; i++)
+    {
+        char fp[320];
+        snprintf(fp, sizeof(fp), "%s/%064x.bin", dir, i + 1);
+        FILE *f = fopen(fp, "wb");
+        if (f) { fputs("0123456789abcdef", f); fclose(f); }
+    }
+    char tp[320], kp[320];
+    snprintf(tp, sizeof(tp), "%s/%s", dir, good_tmp);
+    snprintf(kp, sizeof(kp), "%s/keep.txt", dir);
+    FILE *tf = fopen(tp, "wb");
+    if (tf) { fputs("tmp", tf); fclose(tf); }
+    FILE *kf = fopen(kp, "wb");
+    if (kf) { fputs("keep", kf); fclose(kf); }
+
+    struct revo_cache_stats cs = {};
+    CHECK(revo_cache_scan_dir(dir, &cs) == 0 && cs.files == 15u && cs.bytes == 240u && cs.warm == 1,
+          "scan counts 15 valid .bin files and marks warm");
+    char sum[192];
+    CHECK(revo_cache_format_summary(sum, sizeof(sum), 1, cs.warm, cs.files, cs.bytes, 2u, 15u, 0u, 120u) > 0 &&
+              strstr(sum, "revo_cache: WARM files=15") && strstr(sum, "arena=2MiB"),
+          "cache summary formats WARM status");
+    uint32_t removed = 0u;
+    CHECK(revo_cache_clear_dir(dir, &removed) == 0 && removed == 16u, "clear removes 15 .bin + 1 .tmp");
+    struct stat st;
+    CHECK(stat(kp, &st) == 0, "clear preserves keep.txt");
+    CHECK(revo_cache_scan_dir(dir, &cs) == 0 && cs.files == 0u && cs.warm == 0, "rescan after clear is cold/empty");
+}
+
 int main(void)
 {
     test_revo_tables();
@@ -749,6 +850,7 @@ int main(void)
     test_revo_antilag();
     test_revo_hitch();
     test_revo_guard();
+    test_revo_cache();
     test_revo_web();
     test_revo_load_ui();
     test_revo_v2_helpers();

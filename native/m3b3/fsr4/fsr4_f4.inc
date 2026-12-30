@@ -2981,6 +2981,17 @@ static bool f4_pipeline(int k, const char *name, const uint32_t *spv, uint32_t w
     r = vkCreateComputePipelines(g_f4.dev, VK_NULL_HANDLE, 1, &ci, nullptr, &g_f4.pipe[k]);
     lsfg_heap_scope(-1);
     const uint64_t t1 = tsc();
+    const uint64_t dt_ms = TSC_NS(t0, t1) / 1000000ull;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    if (r == VK_SUCCESS)
+    {
+        if (dt_ms <= (uint64_t)REVO_CACHE_HIT_MS)
+            __atomic_add_fetch(&g_revo_cache_hits, 1u, __ATOMIC_RELAXED);
+        else
+            __atomic_add_fetch(&g_revo_cache_misses, 1u, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&g_revo_cache_build_ms, dt_ms, __ATOMIC_RELAXED);
+    }
+#endif
     size_t a_size = 0, a_used = 0, a_live = 0, a_peak = 0, a_miss_max = 0;
     unsigned long long a_allocs = 0, a_full = 0, a_miss_bytes = 0;
     lsfg_heap_arena_stats(&a_size, &a_used, &a_live, &a_peak, &a_allocs, &a_full);
@@ -2993,7 +3004,7 @@ static bool f4_pipeline(int k, const char *name, const uint32_t *spv, uint32_t w
      * the session's high water, the extensions; "requests without room" (the game's heap) keeps its words */
     F4L("  compile %-10s -> %d in %llu ms | arena this compile %zu KiB (asked %zu), high water %zu/%zu KiB, held %zu "
         "KiB, extensions %zu KiB (at most %zu, %d taken), %llu requests without room so far (%llu KiB)\n",
-        name, (int)r, (unsigned long long)(TSC_NS(t0, t1) / 1000000ull), m_peak >> 10, m_asked >> 10, a_used >> 10,
+        name, (int)r, (unsigned long long)dt_ms, m_peak >> 10, m_asked >> 10, a_used >> 10,
         a_size >> 10, a_live >> 10, m_ext >> 10, m_ext_peak >> 10, m_taken, a_full, a_miss_bytes >> 10);
     if (r != VK_SUCCESS)
         g_f4.pipe[k] = VK_NULL_HANDLE;
@@ -3299,6 +3310,23 @@ static void f4_base_step(void)
         ok = f4_pipeline(F4_PIPE_EXP, "exp", f4_spv_exp, (uint32_t)(sizeof(f4_spv_exp) / 4u), k_f4_exp_b, 6);
     else if (g_f4.base_step == 2)
     {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        /* RevoFX V2.3: WindyFilm, grain, halation, lens and DOF are unused in pure FSR4 mode;
+         * bind minimal 16-byte dummy storage buffers so f4_rcas.comp bindings 4..7 stay valid. */
+        g_f4.film_ok = false;
+        g_f4.grain_ok = false;
+        g_f4.hal_room = false;
+        g_f4.hal_ok = false;
+        g_f4.lens_ok = false;
+        g_f4.dof_ok = false;
+        (void)f4_buffer(16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_f4.film, &g_f4.film_a, &g_f4.film_map, "film: none");
+        (void)f4_buffer(16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_f4.grain, &g_f4.grain_a, &g_f4.grain_map, "grain: none");
+        (void)f4_buffer(16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_f4.hal, &g_f4.hal_a, &g_f4.hal_map, "halation: none");
+        (void)f4_buffer(16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_f4.lens, &g_f4.lens_a, &g_f4.lens_map, "lens: none");
+        g_f4.rcas_ok = f4_pipeline(F4_PIPE_RCAS, "rcas", f4_spv_rcas, (uint32_t)(sizeof(f4_spv_rcas) / 4u), k_f4_rcas_b, F4_RCAS_NB);
+        if (!g_f4.rcas_ok)
+            F4L("F4l: the RCAS kernel did not compile - Sharpness and Color do nothing this session, FSR4 runs\n");
+#else
         /* WindyFilm: the two tables' room for RCAS's binding 4 (562 KiB), only when the tables are on this console
          * (/data/viceFx/ps5-fg-film/films.json at FSR4's first pick: memory is short beside Frame gen); else 16 bytes and no
          * film this session */
@@ -3387,6 +3415,7 @@ static void f4_base_step(void)
         g_f4.rcas_ok = f4_pipeline(F4_PIPE_RCAS, "rcas", f4_spv_rcas, (uint32_t)(sizeof(f4_spv_rcas) / 4u), k_f4_rcas_b, F4_RCAS_NB);
         if (!g_f4.rcas_ok)
             F4L("F4l: the RCAS kernel did not compile - Sharpness and Color do nothing this session, FSR4 runs\n");
+#endif
     }
     else
     {
@@ -3516,7 +3545,11 @@ static bool f4_switch_room(int from, int to)
     lsfg_heap_arena_more(&m_peak, &m_asked, &m_ext, &m_ext_peak, &m_taken, &m_free, &m_bad);
     const size_t room = lsfg_heap_room(&tail, &chunks);
     const size_t free_b = a_size > a_live ? a_size - a_live : 0;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    const bool ok = g_revo_cache_on ? true : ((free_b + ((size_t)64 << 20)) >= F4_SW_ARENA_NEED);
+#else
     const bool ok = free_b >= F4_SW_ARENA_NEED && m_free >= ((size_t)1 << 20);
+#endif
     if (ok)
         F4L("chain %s -> %s: live switch - compile arena %zu KiB free (largest %zu KiB), module heap %d chunks, largest "
             "freed block %.1f MiB, chunk end %.1f MiB\n",
@@ -3823,6 +3856,12 @@ static void f4_build_step(void)
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     __atomic_store_n(&g_revo_load_step, __atomic_load_n(&g_revo_load_total, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
     __atomic_store_n(&g_revo_load_phase, 2, __ATOMIC_RELEASE);
+    revo_cache_write_status();
+    F4L("RevoFX V2.3 cache: hits=%u misses=%u build=%llums arena=%uMiB\n",
+        (unsigned)__atomic_load_n(&g_revo_cache_hits, __ATOMIC_RELAXED),
+        (unsigned)__atomic_load_n(&g_revo_cache_misses, __ATOMIC_RELAXED),
+        (unsigned long long)__atomic_load_n(&g_revo_cache_build_ms, __ATOMIC_RELAXED),
+        (unsigned)g_revo_cache_arena_mib);
 #endif
     g_f4c.rebuilds++;
     __atomic_store_n(&g_f4_jlog_req, g_f4_jlog_req + 1u, __ATOMIC_RELEASE); /* F4e: the jitter's phase, 12 calls */
@@ -8307,7 +8346,21 @@ static void f4_tick(void)
         }
         if (g_f4.base == 0)
         {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+            const uint64_t bt0 = tsc();
+            uint32_t bsteps = 0u;
+            while (g_f4.base == 0 && !g_f4.dead)
+            {
+                const uint64_t st0 = tsc();
+                f4_base_step();
+                const uint64_t st1 = tsc();
+                bsteps++;
+                if (!revo_cache_burst_continue(TSC_NS(st0, st1) / 1000000ull, TSC_NS(bt0, st1) / 1000000ull, bsteps))
+                    break;
+            }
+#else
             f4_base_step();
+#endif
             break;
         }
         g_f4.var = want;
@@ -8324,7 +8377,23 @@ static void f4_tick(void)
             f4_variant_destroy(); /* no block of it was ever built */
         }
         else
+        {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+            const uint64_t bt0 = tsc();
+            uint32_t bsteps = 0u;
+            while (g_f4.phase == F4P_BUILDING && !g_f4.dead)
+            {
+                const uint64_t st0 = tsc();
+                f4_build_step();
+                const uint64_t st1 = tsc();
+                bsteps++;
+                if (!revo_cache_burst_continue(TSC_NS(st0, st1) / 1000000ull, TSC_NS(bt0, st1) / 1000000ull, bsteps))
+                    break;
+            }
+#else
             f4_build_step();
+#endif
+        }
         break;
     case F4P_READY:
         if (want >= 0 && want != g_f4.var && want < F4_NVAR && g_f4.var < F4_NVAR && /* FILM-TAA: chains only */

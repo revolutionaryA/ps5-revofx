@@ -366,11 +366,11 @@ int main(void) {
         char nmsg[256];
         if (g_web.active && g_web.addr[0])
             snprintf(nmsg, sizeof(nmsg),
-                     "RevoFX V2.2 ready%s.\nWebUI: http://%s/?k=%s",
+                     "RevoFX V2.3 ready%s.\nWebUI: http://%s/?k=%s",
                      was_off ? " (Auto-launch ON again)" : "", g_web.addr, g_web.key);
         else
             snprintf(nmsg, sizeof(nmsg),
-                     "RevoFX V2.2 ready%s.\nLaunch GTA VI whenever you like.",
+                     "RevoFX V2.3 ready%s.\nLaunch GTA VI whenever you like.",
                      was_off ? " (Auto-launch ON again)" : "");
         notify(nmsg);
     }

@@ -16,6 +16,7 @@ extern "C" void ps5vk_ps5_set_pool(void *base, uint64_t bytes);
 
 #include "dispatch_spv.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
@@ -25,6 +26,37 @@ extern "C" void ps5vk_ps5_set_pool(void *base, uint64_t bytes);
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include "revo_cache.h"
+
+/* RevoFX V2.3: BLAKE3 disk shader cache state, warm-boot arena sizing & driver debug-dump filter */
+static volatile int g_revo_vkdbg = 0;
+static int g_revo_cache_on = 0;
+static int g_revo_cache_warm = 0;
+static uint32_t g_revo_cache_arena_mib = 48u;
+static volatile uint32_t g_revo_cache_hits = 0u, g_revo_cache_misses = 0u;
+static volatile uint64_t g_revo_cache_build_ms = 0ull;
+
+static void revo_cache_write_status(void)
+{
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    struct revo_cache_stats cs = {};
+    if (g_revo_cache_on)
+        (void)revo_cache_scan_dir(REVO_SHADER_CACHE_DIR, &cs);
+    char buf[192];
+    const size_t n = revo_cache_format_summary(
+        buf, sizeof(buf), g_revo_cache_on, g_revo_cache_warm || cs.warm, cs.files, cs.bytes,
+        g_revo_cache_arena_mib, __atomic_load_n(&g_revo_cache_hits, __ATOMIC_RELAXED),
+        __atomic_load_n(&g_revo_cache_misses, __ATOMIC_RELAXED),
+        __atomic_load_n(&g_revo_cache_build_ms, __ATOMIC_RELAXED));
+    const int fd = open(REVO_SHADER_CACHE_LOG ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0777);
+    if (fd >= 0 && n > 0)
+    {
+        (void)!write(fd, buf, n);
+        close(fd);
+        (void)rename(REVO_SHADER_CACHE_LOG ".tmp", REVO_SHADER_CACHE_LOG);
+    }
+#endif
+}
 
 /* Every log goes to one folder, /data/viceFx/ps5-framegen-logs. The Vulkan driver is linked prebuilt (driver/prebuilt) and
  * writes its own logs to /data/viceFx/ps5-*.txt, so build-lsfg.sh renames its open and fopen to these two, which send a
@@ -39,6 +71,13 @@ static const char *ps5fg_log_path(const char *p, char *buf, size_t n)
 }
 extern "C" int ps5fg_log_open(const char *path, int flags, ...)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    if (revo_vk_is_suppressed_dbg_path(path, __atomic_load_n(&g_revo_vkdbg, __ATOMIC_RELAXED)))
+    {
+        errno = EACCES;
+        return -1;
+    }
+#endif
     int mode = 0;
     if (flags & O_CREAT)
     {
@@ -1862,16 +1901,31 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
             lsfg_mark(82);
         }
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY && G6_FSR4_F4 && !G6_FSR4_F1
-        /* RevoFX memory optimization: free the 32 MiB test_worker stack immediately so heap.cpp recycles it for
-         * ps5vk's 32 MiB shader compiler stack (eliminating a permanent 32 MiB direct-memory leak), and size the
-         * compiler arena to 48 MiB instead of 80 MiB (LSFG/MOTION pipelines are stripped; FSR4 peaks ~29 MiB).
-         * Total direct memory recovered on PS5 Slim: +64 MiB. */
+        /* RevoFX V2.3: free the 32 MiB test_worker stack immediately so heap.cpp recycles it for ps5vk's 32 MiB
+         * shader compiler stack; enable ps5vk's built-in BLAKE3 disk shader cache at /data/viceFx/ps5-shader-cache;
+         * skip the 48 MiB arena pre-allocation on warm boot (keeping a 2 MiB base block so TLSF rescue + 16 MiB
+         * on-demand extensions remain armed). Cold boot keeps 48 MiB. Suppress synchronous driver ISA dumps by
+         * default (opt in via /data/viceFx/ps5-fg-vkdbg). */
         if (stk)
             free(stk), stk = nullptr;
         {
-            void *big = malloc(48u * 1024u * 1024u);
+            struct stat rst;
+            __atomic_store_n(&g_revo_vkdbg, stat(REVO_VKDBG_FLAG, &rst) == 0 ? 1 : 0, __ATOMIC_RELEASE);
+            g_revo_cache_on = stat(REVO_SHADER_CACHE_OFF, &rst) != 0 ? 1 : 0;
+            struct revo_cache_stats cs = {};
+            if (g_revo_cache_on)
+            {
+                (void)mkdir(REVO_SHADER_CACHE_DIR, 0777);
+                (void)revo_cache_scan_dir(REVO_SHADER_CACHE_DIR, &cs);
+                g_revo_cache_warm = cs.warm;
+                (void)setenv("PS5VK_SHADER_CACHE_DIR", REVO_SHADER_CACHE_DIR, 1);
+            }
+            const size_t arena_sz = revo_cache_arena_bytes(g_revo_cache_on ? cs.files : 0u, g_revo_cache_on);
+            g_revo_cache_arena_mib = (uint32_t)(arena_sz >> 20);
+            void *big = malloc(arena_sz);
             if (big)
-                lsfg_heap_arena(big, 48u * 1024u * 1024u);
+                lsfg_heap_arena(big, arena_sz);
+            revo_cache_write_status();
         }
 #else
         /* 2026-12-02: the test is over and nothing else ever used this block (it was not freed either: the driver's
