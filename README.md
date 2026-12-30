@@ -1,72 +1,96 @@
-# RevoFX for GTA VI (PS5 / PS5 Slim — Max-Fidelity 2K@30fps & 4K@30fps)
+# RevoFX `v0.1-dev` — GTA VI Native 30 fps FSR4 Edition (PS5 / PS5 Slim)
 
 [![Build RevoFX PS5 ELF](https://github.com/revolutionaryA/ps5-revofx/actions/workflows/build-revofx.yml/badge.svg)](https://github.com/revolutionaryA/ps5-revofx/actions/workflows/build-revofx.yml)
 [![Host Checks](https://github.com/revolutionaryA/ps5-revofx/actions/workflows/host-checks.yml/badge.svg)](https://github.com/revolutionaryA/ps5-revofx/actions/workflows/host-checks.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-965aff?style=flat-square)](LICENSE)
 
-> **RevoFX** is a dedicated **maximum-fidelity native 30 fps** fork of [ViceFX 1.1.2](https://github.com/windystrife/ps5-vicefx) (built on [ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg), GPL-3.0-or-later), tuned specifically for **PS5 / PS5 Slim** (including **FW 12.20**) and **GTA VI 01.003.001** (also compatible with `01.002.001`).
+> **RevoFX** 是基于 [ViceFX 1.1.2](https://github.com/windystrife/ps5-vicefx)（底层 [ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg)，GPL-3.0-or-later）重构的 **纯净原生 30 fps 画质增强分支**，专为 **PS5 / PS5 Slim（FW 12.20）+ GTA VI `01.003.001`**（兼容 `01.002.001`）打造。
 >
-> Instead of spending GPU budget and VRAM on frame generation, **RevoFX strips all frame-generation pipelines** (`MOTION`, `FSR3`, `LSFG`, `dxbc2spv`) and pours **100% of the 33.3 ms frame budget and recovered VRAM** into pure realistic graphics fidelity at **2K@30fps (1440p)** and **4K@30fps (2160p)**.
+> **核心理念**：彻底砍掉全部插帧管线（`MOTION` / `FSR3` / `LSFG` / `dxbc2spv`）、**不使用 DRS**、**保留 100% 原版 PS5 图形预设**（无独立画质预设），把节省下来的显存与全部 33.3 ms GPU 帧预算集中用于 **用 FSR 4.1.2 / FSR4-SOLIZ 替换游戏原生 TAA**，并在启动阶段自动启用 120Hz、完整兼容 FreeSync/VRR + LFC。
 
-## What RevoFX Changes Over ViceFX 1.1.2
+> 🤖 **给开发者 / AI 接手阅读**：请先阅读完整的架构交接文档 **[`docs/ARCHITECTURE_HANDOFF.md`](docs/ARCHITECTURE_HANDOFF.md)**（含调用链路 Mermaid 图、全部文件职责表、内存布局与硬约束、V1.0→V2.4 完整提交史及后续优化方向）。
 
-| Area | ViceFX 1.1.2 (FG-focused) | **RevoFX (Pure 30fps FSR4 Edition)** |
-|---|---|---|
-| **Frame Generation** | MOTION / FSR3 x2–x4 / LSFG | **Completely stripped** (13 unused `lsfg-vk` units replaced by `lsfg_stub.cpp`, zero FG pools/shaders, zero `Lossless.dll` / `dxbc2spv`) |
-| **Base PS5 / Slim VRAM** | `-1024 MiB` (`5212 MiB` GPU block) + 4 display buffers | **`+512 MiB` recovered by default** (`-512 MiB` → **`5724 MiB`**) or **`+640 MiB` in `2K-only VRAM boost`** (`-384 MiB` → **`5852 MiB`**, ~140 MiB 2K FSR4 pool), plus 2 display buffers & freed compiler arena (`+128 MiB` direct memory saved) |
-| **Default Engine Graphics** | Base PS5 auto-enables `lightgfx` (weaker shadows/volumetrics) | **Stock PS5 preset (`GAME`) by default** — zero `lightgfx` downgrade, keeps native combat & high-speed driving dynamic scaling (`qualitylock`/`lodlock` OFF by default) for **rock-solid 30 fps** |
-| **Default Post-Processing** | Strips motion blur, DOF, lens flare, vignette | **Clean realistic look**: **Vignette / Dark Edges, Chromatic Aberration, and Film Grain OFF by default**; **Native Motion Blur ON** (smooth 30 fps), DOF & Lens Flare preserved; **Dynamic Weather kept** (Story Mode Weather Fix removed) |
-| **Upscaling (Core Focus)** | Mixed FG + film defaults | **Replaces GTA VI's native TAA with FSR4**: defaults to **FSR 4.1.2** (`Native AA` at 1440p30; `FSR4-SOLIZ` / `FSR 4.1.2` at 4K30) + **`Game TAA under FSR4 = SKIP`** (NOPs native TAA dispatches on GPU) + **Precision FSR4 Texture LOD Bias** (`mode 2`: `clamp(log2(rw/ow) - 0.15, -1.50, 0.0)`, sharp textures without distant shimmer) |
-| **99-Row Graphics Engine** | Lower-only (`GAME` / `SERIES S` / `SERIES X`) | **Optional upward unlocking** (`GAME` default, plus optional `2K30 ULTRA` / `4K30 MAX` / `EXTREME` and individual sliders like `AF 16x`) with **2-crash auto safety fuse** |
-| **Firmware Support** | 13.00 / 11.60 + generic | Adds explicit **FW 12.20** profile + generic fallback |
-| **Frame Pacing & Menus** | Locked 30 fps everywhere (or unlocked FG) | **Smart 30 fps Gameplay + 60 fps Menus/Map (Zero Blackout) + Anti-Lag**: auto-applies delta-time `fps-full` while keeping the game's launch 60 Hz HDMI signal by default (**zero mid-game black screen**, full 4K RGB 4:4:4 HDR). **3D gameplay stays locked at exact 30.00 fps**, while **Map, Settings, Pause & Loading unlock to 60 fps** instantaneously (`Menu FPS / Hz`: `60HZ (NO BLACK)` default / `120HZ (HDMI)` opt-in / `30 ALL`) |
-| **Animated Loading Card** | Static text / PS5 toast only | **Neon Top-Right FSR4 Progress Card**: shows live `REVO-FX LOADING` kernel-by-kernel progress bar with shimmer (`FSR 4.1.2` / `FSR4-SOLIZ`), flips to emerald `REVO-FX ACTIVE` for 4 s, then auto-hides back to zero-copy direct flips |
-| **PS5 Slim Efficiency & Safety** | Multi-thread FG polling + hard OOM fail | **Zero-waste runtime**: skips dead `present_thread` (`-512 KiB` `.bss`, `-10,000` wakeups/s), 22 unused Vulkan command buffers, `mvfg_init`/`post_rcas_defer`, and 18 dead FG switch writes; throttles idle background threads (`4–5×` fewer CPU syscalls); **Prism5-inspired graceful OOM fallback** (4K pool failure steps down to ~140 MiB 2K pool) |
-| **V1.1 Hardening (`ps5-fgng`)** | 100 µs Anti-Lag polling, 900f guard, no WebUI | **Zero-polling passive Anti-Lag** (`revo_antilag.h`, eliminates 10k wakeups/s even when ON) · **30 fps Hitch Blackbox** (`revo_hitch.h` → `ps5-revo-hitch.txt`) · **Exit write fence + multi-thread stop hold + 300-frame fuse** (`revo_guard.h`) · **Zero-thread, zero-malloc phone LAN WebUI** (`revo_web.h`, port `6160`, PIN-protected) |
-| **In-Game Menu (`L1+R1+Touchpad`)** | 10-row FG-centric menu | Streamlined **8-row quality menu** (`Preset`, `Upscaling`, `Game Graphics`, `Sharpness`, `Menu FPS / Hz`, `Tuning`, `Game patches`, `Language`) with full Simplified Chinese (`zh-Hans`) localization |
+---
 
-## Built-in Presets (In-Game Menu → `Preset`, All Keep Stock PS5 Graphics for Locked 30fps)
+## 核心特性（RevoFX `v0.1-dev` / 内部里程碑 V2.4）
 
-1. **`2K30 FSR4.1.2`** *(Default — recommended for PS5 Slim 1440p)*
-   - **Render / Output**: `1440p` Native → `1440p` via **FSR 4.1.2 (Native AA)** + **`SKIP TAA`**, RCAS `OFF`, Motion Blur `ON`.
-   - **Graphics**: Stock PS5 preset (`GAME`) — replaces blurry TAA with sharp FSR 4.1.2 Native AA while staying rock-solid at 30 fps.
-2. **`4K30 1260P MAX`** *(Recommended 4K TV sweet spot — full FSR 4.1.2 at locked 30 fps)*
-   - **Render / Output**: **`2240×1260` (`BALANCED`, zero MV corruption) → `4K (2160p)`** via full **FSR 4.1.2** (`f4_var_tab[19]`) + **`SKIP TAA`**, RCAS `OFF`, Motion Blur `ON`, Stock PS5 graphics (`GAME`). Switches to 4K immediately; 1260p launch render locks in cleanly on next launch.
-3. **`4K30 SOLIZ`** *(Live 1440p → 4K without restarting)*
-   - **Render / Output**: `1440p` → **`4K (2160p)`** via **FSR4-SOLIZ** (~4.6 ms) + **`SKIP TAA`**, RCAS `LOW`, Motion Blur `ON`, Stock PS5 graphics (`GAME`).
-4. **Optional Engine Overclock Presets** *(In `Game Graphics → Graphics preset` — OFF by default)*
-   - `2K30 ULTRA`, `4K30 MAX`, `EXTREME`, or individual sliders (`AF 16x`, shadows, textures, etc.) if you want to experiment beyond stock PS5 settings (protected by the 2-launch early-exit safety fuse).
+| 模块 | 实现说明 |
+|---|---|
+| **纯净 FSR4 超分（替代原生 TAA）** | 默认启用 **FSR 4.1.2 / FSR4-SOLIZ** 并自动跳过游戏原生 TAA Dispatch（`SKIP TAA`）；高精度纹理 LOD 偏移 `mode 2`（`clamp(log2(rw/ow) - 0.15, -1.50, 0.0)`）；提供 `2K-only VRAM boost`（`-384 MiB` / **`5852 MiB`**） |
+| **启动期自动 120Hz（无进游戏后黑屏）** | 在 `reghook.c` 拦截 GTA VI 首次 `sceVideoOutRegisterBuffers2` **之前**探测 `sceVideoOutIsOutputSupported(h, 15)`：支持 120Hz 则在启动黑屏期一次完成 `ConfigureOutput(h, 15)`，60Hz 显示器零副作用；菜单与 WebUI 保留 **`60HZ (FORCE)`** 与 **`30 ALL`** 退路 |
+| **智能 30 fps 画面 / 60–120 fps 菜单** | `revo_pace.h`：3D 世界运行期间（`g_mv_calls` 递增）锁死精准 30.00 fps；进入地图 / 暂停 / 设置 / 加载界面连续 2 帧无 3D 超分调用即解锁至满刷新率（60 / 120 fps），回到游戏首帧立即重锁 30.00 fps |
+| **完整兼容 `ps5-freesync-vrr-unlock`** | `revo_vrr.h` 零开销协同 `vrr-on.elf`：测频时遵循官方 `fghold.h` `/data/ps5-fg-ng/state/measuring` 礼让协议（绝不创建 `generating`）；`lfc-active` 时 3D 画面改用精准 `33.33 ms` TSC 限帧避免 `NPW_FAST` 误触发；WebUI 提供 VRR 状态、`vrr` 日志与 `lfc-even` / `lfc-off` 开关 |
+| **BLAKE3 持久化着色器缓存** | `revo_cache.h` 激活 `libps5vk.ps5.a` 内置 `/data/viceFx/ps5-shader-cache`：热启动将编译 Arena 从 `48 MiB` 缩至 `2 MiB`（**省 +46 MiB**，保留 TLSF 按需扩展），并启用 `12 ms / 20 步` burst 预热（**< 0.5 s**）；默认抑制同步驱动 ISA/调试日志写入 |
+| **原生暂停设置页 + 极简双页菜单** | 默认开启 GTA VI 原生 `暂停 → 设置 → REVO-FX` 标签页（2 分区 15 项，双向同步）；叠加菜单 `L1+R1+触摸板` 精简为 2 页（每页 ≤10 项），含完整简体中文（`zh-Hans.bin`，991 词条）与右上角霓虹 FSR4 加载进度卡片 |
+| **默认画面净化** | **暗角 / 色差 / 胶片颗粒** 3 项独立开关默认 **OFF**（实时生效）；**动态模糊** 与 **动态天气** 默认 **ON**；移除故事模式天气修复；保留原生高速驾驶/战斗动态缩放 |
+| **运行时加固与 WebUI (`:6160`)** | 零轮询被动 Anti-Lag（`revo_antilag.h`）· 30 fps 卡顿黑匣子（`revo_hitch.h`）· 退出写栅栏与 300 帧熔断（`revo_guard.h`）· 待机安全 GPU 排空（`revo_rest.h`）· GTA VI 真实显存预算监控（`revo_budget.h`）· 零线程零 malloc 手机局域网 WebUI（`revo_web.h`，6 位 PIN 保护） |
 
-## Getting `ps5-revofx.elf` (Automated GitHub Actions Build)
+> **显式非目标**：不启用帧生成（FG）、不启用动态分辨率（DRS）、不提供独立图形预设（保留原版 PS5 画质），不修改游戏原生动态模糊与动态天气默认开启状态。
 
-You do **not** need a local PS5 SDK or Linux toolchain on Windows:
+---
 
-1. Push to `main` or open the **Actions** tab → **Build RevoFX PS5 ELF** → **Run workflow**.
-2. GitHub Actions automatically:
-   - runs all host checks (`gen_seriess.py --check` + `revofx_test.cpp` under ASan/UBSan),
-   - downloads the official GPL-3.0 `ps5-vicefx-1.1.2.elf` (SHA-256 verified) and extracts the `01.003.001` offset tables and FSR4 weights locally during build (never committed to Git),
-   - compiles all `.comp` shaders with `glslangValidator` + `spirv-val`,
-   - builds the FG-free FSR4 module (`vk.bin`), verifies module size via `region_check.py`, and links `ps5-revofx.elf`.
-3. Download **`ps5-revofx-elf`** from the workflow run's **Artifacts** and send `ps5-revofx.elf` to your PS5 on port `9021` (once per jailbreak).
+## 快速上手与版本选择
 
-### Local Linux / WSL Build
+### 两个发布文件有什么区别？
+- **`ps5-revofx.elf`（推荐，常驻自启动版）**：每次越狱后发送一次（端口 `9021`），常驻后台自动监听 GTA VI 启动并注入，同时内置 `:6160` 手机局域网 WebUI 与健康监控。
+- **`ps5-revofx-oneshot.elf`（单次加载版）**：仅针对下一次启动 GTA VI 注入一次，不含常驻自启动守护进程与 WebUI，适合排障或最小化内存占用。
 
+### 推荐启动顺序
+1. （可选）如果使用 FreeSync / HDMI 2.0 VRR 显示器，先发送 [`vrr-on.elf`](https://github.com/hadobedo/ps5-freesync-vrr-unlock) 到端口 `9021`。
+2. 发送 **`ps5-revofx.elf`** 到端口 `9021`。
+3. 启动 **GTA VI（`01.003.001` / `01.002.001`）**：
+   - 若屏幕支持 120Hz，将在启动黑屏期完成一次 60→120Hz 握手（与索尼原生 120Hz 游戏一致，**进游戏后不再黑屏**）。
+   - 游戏内按 **`L1 + R1 + 触摸板`** 打开 RevoFX 叠加菜单，或在 **`暂停 → 设置 → REVO-FX`** 直接调整。
+   - 手机访问 `http://<PS5_IP>:6160/?k=<PIN>`（地址与 6 位 PIN 写入 `/data/viceFx/revo-web.txt`）。
+
+---
+
+## `/data/viceFx/` 开关与应急排查
+
+| 文件/目录（存在即为 ON） | 作用 |
+|---|---|
+| `ps5-fg-revo-60hz` | **强制 60Hz**（覆盖默认启动自动 120Hz；适合 HDMI 2.0 4K 屏保 RGB 4:4:4 HDR） |
+| `ps5-fg-revo-fixed30` | **全局 30 fps**（跳过 `fps-full`，菜单与 3D 画面全部锁定原生 30 fps） |
+| `ps5-fg-revo-2k-only` | **2K 显存加速**（裁掉 4K FSR4 池，仅扣 `-384 MiB`，GTA VI 可用 `5852 MiB`，锁定 1440P 输出） |
+| `ps5-fg-revo-vig-on` / `revo-ca-on` / `revo-grain-on` | 恢复原版暗角 / 色差 / 胶片颗粒（默认全关） |
+| `ps5-fg-patch-noblur` / `patch-weather-off` | 关闭动态模糊 / 动态天气（默认全开） |
+| `ps5-fg-nocache` | 应急禁用 `ps5vk` BLAKE3 着色器磁盘缓存 |
+| `ps5-fg-vkdbg` | 应急开启驱动同步调试/ISA 日志（`/data/ps5-lsfg-dbg.txt`、`ps5-isa*.txt`） |
+| `ps5-fg-stab-off` | 关闭原生 `暂停 → 设置 → REVO-FX` 标签页 |
+| `ps5-fg-web-off` | 关闭 `:6160` 局域网 WebUI |
+| `ps5-fg-fsr4-run-taa` / `ps5-fg-upscale-reset` | 应急 A5 开关：允许原生 TAA 同时运行 / 重启重置超分状态（也可在 WebUI 切换） |
+| `ps5-fg-patch-gpumem-1g` | 显存分配回退至 ViceFX 默认 `-1024 MiB`（`5212 MiB`） |
+
+---
+
+## 构建与验证
+
+### GitHub Actions 自动构建（推荐，无需本地 Linux/SDK）
+推送到 `main` 或在 **Actions → Build RevoFX PS5 ELF** 手动触发，CI 会自动：
+1. 执行 `gen_seriess.py --check` 与 **`revofx_test.cpp`（ASan + UBSan，`364 checks, 0 failed`）**；
+2. 下载并校验官方 GPL-3.0 `ps5-vicefx-1.1.2.elf` 的 SHA-256，在构建期提取私有偏移表与 FSR4 权重（**绝不提交进 Git**）；
+3. 编译 FSR4 辅助 `.comp` 着色器、重建 `reghook_blob.h`（检查 `0` 重定位 / `0` RIP 相对寻址 / `hook2 == 0xC80` / `<= 0xF80`）；
+4. 构建纯净 FSR4 模块 `vk.bin`（`region_check.py` 校验）及 `ps5-revofx.elf` / `ps5-revofx-oneshot.elf` 并上传 Artifact。
+
+### 本地 Linux / WSL 构建
 ```bash
 git clone --depth 1 https://github.com/Swordpdf/PS5SX2.git toolchain/PS5SX2
 bash toolchain/setup.sh
 bash toolchain/build-revofx.sh
-# Output: dist/ps5-revofx.elf (resident auto-launcher) & dist/ps5-revofx-oneshot.elf
+# 产物: dist/ps5-revofx.elf, dist/ps5-revofx-oneshot.elf, dist/SHA256SUMS.txt
 ```
 
-### Troubleshooting / Escape Hatches (on PS5 `/data/viceFx/`)
+---
 
-- **`ps5-fg-revo-120hz` / `ps5-fg-revo-fixed30`** *(also in Main → `Menu FPS / Hz`)*: Default `60HZ (NO BLACK)` keeps the launch 60 Hz HDMI signal (zero blackout, full 4K RGB 4:4:4 HDR, 30 fps gameplay + 60 fps map/menus). Opt into `120HZ (HDMI)` for 120 fps menus/map (~4 s TV HDMI resync), or `30 ALL` for pure stock 30 fps everywhere.
-- **`ps5-fg-revo-2k-only`** *(also in `Upscaling → 2K-only VRAM boost`)*: Drops 4K FSR4 chains (~140 MiB pool instead of ~286 MiB) and trims only `-384 MiB` (**`5852 MiB` VRAM** for GTA VI, `+640 MiB` over ViceFX). Locks output to `1440P` until disabled and restarted.
-- **`ps5-fg-patch-gpumem-1g`**: Fall back from RevoFX `-512 MiB` (`5724 MiB`) to ViceFX `-1024 MiB` (`5212 MiB`) if any scene hits direct-memory pressure.
-- **`ps5-fg-lodbias-game`**: Fall back from RevoFX precision FSR4 texture LOD bias (`mode 2`, `log2(rw/ow) - 0.15`) to GTA VI's legacy `mode 1` (`log2(rw/ow) - 1.0`).
-- **`ps5-fg-web-off`**: Disable the zero-thread phone LAN WebUI (default: enabled on port `6160`; URL + 6-digit PIN saved to `/data/viceFx/revo-web.txt` and shown on PS5 notification at launch).
-- **`ps5-fg-patch-novignette-off` / `ps5-fg-patch-nodarkedges-off`**: Restore the game's default vignette or dark screen edges if desired (Film Grain & Chromatic Aberration can also be toggled live in `Tuning → Original game`).
-- **Safety fuse**: If you manually enable an optional higher graphics preset (`2K30 ULTRA` / `4K30 MAX` / `EXTREME`) and two consecutive launches exit within 120 seconds in-world, `ps5-fg-gfx-up-tripped.txt` automatically falls back to stock PS5 settings on the next launch.
+## 致谢与许可证
+
+本项目遵循 **GPL-3.0-or-later**（详见 [LICENSE](LICENSE)），感谢以下开源项目：
+- [windystrife/ps5-vicefx](https://github.com/windystrife/ps5-vicefx) — FSR4 移植、FSR4-SOLIZ 权重与 ViceFX 1.1.2 基础
+- [Swordpdf/ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg) — PS5 底层注入框架、菜单系统与渲染管线
+- [Swordpdf/ps5-fgng](https://github.com/Swordpdf/ps5-fgng) — 退出写栅栏、卡顿黑匣子、被动 Anti-Lag、显存预算监控与 WebUI 设计参考
+- [hadobedo/ps5-freesync-vrr-unlock](https://github.com/hadobedo/ps5-freesync-vrr-unlock) — FreeSync VRR 解锁与 `fghold.h` 测频礼让协议
+- [HSgod/Prism5](https://github.com/HSgod/Prism5) — 待机安全 GPU 排空与 OOM 降级思路参考
+- [PS5SX2](https://github.com/Swordpdf/PS5SX2) — 工具链与 Vulkan 头文件支持
 
 ---
 
