@@ -87,7 +87,7 @@ static int tr_anchor(pid_t pid, uintptr_t base, uint32_t va, const uint8_t *want
     return 0;
 }
 
-static void trainer_install(pid_t pid, uintptr_t base) {
+__attribute__((unused)) static void trainer_install(pid_t pid, uintptr_t base) {
     struct stat st;
     if (stat("/data/viceFx/ps5-fg-trainer", &st) != 0) {
         out("trainer: no /data/viceFx/ps5-fg-trainer - no script tick, the game's code is not touched (Hour and Freeze time "
@@ -254,12 +254,12 @@ static void tr_put_jump(void) {
         out("trainer: script tick in (%s)\n", anchor == 2 ? "anchor B, GET_GAME_TIMER" : "anchor A, script_call");
 }
 
-static int trainer_install_pending(void) {
+__attribute__((unused)) static int trainer_install_pending(void) {
     return g_trp.pending;
 }
 
 /* F8.5: from the payload's watch loop (ps5fg.c), every 0.5 s while the jump waits */
-static void trainer_install_poll(void) {
+__attribute__((unused)) static void trainer_install_poll(void) {
     if (!g_trp.pending)
         return;
     if (proc_stopped(g_trp.pid) < 0) {
