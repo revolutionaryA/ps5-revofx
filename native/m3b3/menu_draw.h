@@ -471,8 +471,8 @@ static const md_item MD_IT[IT_COUNT] = {
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     {"▦", "2K-only VRAM boost", 2, {"OFF", "ON (+640M)"},
      "ON: drops 4K FSR4 pool (-384 MiB cut, 5852 MiB VRAM).\nLocks output to 1440P. Applies at the next launch."},
-    {"⚡", "Menu FPS / Hz", 3, {"AUTO 120HZ", "60HZ (RGB)", "30 ALL"},
-     "3D gameplay locked 30 fps; map & menus 60-120 fps.\nAUTO 120HZ probes 120 Hz TV. 60HZ / 30 ALL: next launch."},
+    {"⚡", "Menu FPS / Hz", 3, {"60HZ (NO BLACK)", "120HZ (HDMI)", "30 ALL"},
+     "3D gameplay 30 fps; map & menus 60 fps (zero blackout).\n120HZ switches TV HDMI (~4 s blank). 30 ALL: next launch."},
 #endif
 };
 static_assert(FAN_NVALS == 6, "the Fan row's values are k_fan_names");
@@ -3614,6 +3614,140 @@ static float md_stext(uint16_t *cv, float x, float y, const char *s, md_rgb k)
     g_md_text_a = 1.f;
     return md_text(cv, MF_STAT, x, y, s, k, 1.f);
 }
+static void md_render_stats(uint16_t *cv, const md_stats_view &v);
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+/* RevoFX V1.1.1: animated neon loading progress card drawn on the top-right banner canvas (MS_W x MS_H).
+ * Uses ONLY uppercase MF_STAT glyphs (A-Z, 0-9, '-', '.', '/', '%', space). */
+struct md_revo_load
+{
+    int phase;  /* 0=INIT, 1=BUILDING, 2=READY, 3=FAILED */
+    int step;
+    int total;
+    int family; /* 1=FSR 4.1.2, 0=FSR4-SOLIZ */
+    uint32_t tick;
+};
+static void md_render_revo_load(uint16_t *cv, const md_revo_load &ld)
+{
+    g_md_cw = MS_W, g_md_ch = MS_H;
+    memset(cv, 0, (size_t)MS_W * MS_H * 8u);
+    const float cx = 192.f, cy = 86.f, hw = 174.f, hh = 68.f, rad = 18.f;
+    const md_rgb body = {14, 18, 32};
+    const md_rgb ok_col = {56, 228, 176};
+    const md_rgb warn_col = {255, 176, 72};
+    const md_rgb label_col = {180, 190, 214};
+    const md_rgb sub_col = {140, 152, 180};
+    for (int y = 0; y < MS_H; y++)
+    {
+        const float py = (float)y + 0.5f;
+        if (py < cy - hh - 20.f || py > cy + hh + 20.f)
+            continue;
+        uint16_t *row = md_px(cv, 0, y);
+        for (int x = 0; x < MS_W; x++)
+        {
+            const float px = (float)x + 0.5f;
+            const float d = md_sd_rrect(px, py, cx, cy, hw, hh, rad);
+            if (d > 18.f)
+                continue;
+            const md_rgb border = ld.phase == 2 ? ok_col : ld.phase == 3 ? warn_col : md_grad(px, py);
+            uint16_t *c = row + 4 * x;
+            if (d > 0.f)
+                md_over(c, border, 0.42f * md_exp(-d / 6.f));
+            const float inside = md_clip01(0.5f - d);
+            if (inside > 0.f)
+                md_over(c, body, inside * 0.86f);
+            md_over(c, border, md_clip01(1.f - md_abs(d + 1.0f) / 1.4f));
+        }
+    }
+
+    int pct = 100;
+    if (ld.phase == 0)
+        pct = 8 + (int)((ld.tick * 2u) % 10u);
+    else if (ld.phase == 1)
+    {
+        const int tot = ld.total > 0 ? ld.total : 16;
+        pct = 15 + (ld.step * 82) / tot;
+        if (pct < 15)
+            pct = 15;
+        if (pct > 97)
+            pct = 97;
+    }
+
+    char line1[40], line2[40], line3[40];
+    if (ld.phase < 2)
+    {
+        static const char *const k_dots[3] = {".", "..", "..."};
+        snprintf(line1, sizeof(line1), "REVO-FX LOADING%s", k_dots[(ld.tick / 4u) % 3u]);
+    }
+    else if (ld.phase == 2)
+        snprintf(line1, sizeof(line1), "REVO-FX ACTIVE");
+    else
+        snprintf(line1, sizeof(line1), "REVO-FX FALLBACK");
+
+    const char *const model = ld.family ? "FSR 4.1.2" : "FSR4-SOLIZ";
+    if (ld.phase < 2)
+        snprintf(line2, sizeof(line2), "%s  %d%%", model, pct);
+    else if (ld.phase == 2)
+        snprintf(line2, sizeof(line2), "%s  READY", model);
+    else
+        snprintf(line2, sizeof(line2), "GAME TAA ACTIVE");
+
+    if (ld.phase == 0)
+        snprintf(line3, sizeof(line3), "INIT VULKAN");
+    else if (ld.phase == 1)
+        snprintf(line3, sizeof(line3), "KERNELS %d/%d", ld.step, ld.total > 0 ? ld.total : 16);
+    else if (ld.phase == 2)
+        snprintf(line3, sizeof(line3), "L1 R1 PAD - MENU");
+    else
+        snprintf(line3, sizeof(line3), "CHECK LOGS");
+
+    const md_rgb tcol = ld.phase == 2 ? ok_col : ld.phase == 3 ? warn_col : md_rgb{255, 130, 232};
+    md_stext(cv, 38.f, 30.f, line1, tcol);
+    md_stext(cv, 38.f, 62.f, line2, label_col);
+
+    /* Rounded progress bar with animated neon shimmer */
+    const float bx0 = 38.f, bx1 = 346.f, by0 = 96.f, by1 = 110.f;
+    const float bcx = (bx0 + bx1) * 0.5f, bcy = (by0 + by1) * 0.5f;
+    const float bhw = (bx1 - bx0) * 0.5f, bhh = (by1 - by0) * 0.5f, brad = bhh;
+    const float fill_x = bx0 + (bx1 - bx0) * ((float)pct / 100.f);
+    const float shim_pos = bx0 - 44.f + (float)((ld.tick * 11u) % 396u);
+    const md_rgb track = {34, 42, 66};
+    for (int y = (int)by0 - 2; y <= (int)by1 + 2; y++)
+    {
+        if (y < 0 || y >= MS_H)
+            continue;
+        const float py = (float)y + 0.5f;
+        uint16_t *row = md_px(cv, 0, y);
+        for (int x = (int)bx0 - 2; x <= (int)bx1 + 2; x++)
+        {
+            if (x < 0 || x >= MS_W)
+                continue;
+            const float px = (float)x + 0.5f;
+            const float d = md_sd_rrect(px, py, bcx, bcy, bhw, bhh, brad);
+            const float a = md_clip01(0.5f - d);
+            if (a <= 0.f)
+                continue;
+            uint16_t *c = row + 4 * x;
+            md_over(c, track, a * 0.92f);
+            if (px <= fill_x)
+            {
+                const md_rgb fc = ld.phase == 2 ? ok_col : ld.phase == 3 ? warn_col : md_grad(px, py);
+                md_over(c, fc, a);
+                if (ld.phase < 2)
+                {
+                    const float sd = md_abs(px - shim_pos);
+                    if (sd < 28.f)
+                    {
+                        const float sa = (1.f - sd / 28.f) * 0.55f * a;
+                        md_over(c, MD_WHITE, sa);
+                    }
+                }
+            }
+        }
+    }
+
+    md_stext(cv, 38.f, 118.f, line3, sub_col);
+}
+#endif
 static void md_render_stats(uint16_t *cv, const md_stats_view &v)
 {
     g_md_cw = MS_W, g_md_ch = MS_H;

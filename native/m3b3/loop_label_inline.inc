@@ -35,6 +35,11 @@
 static volatile bool g_revo_fixed30 = false; /* worker -> flip_hook: /data/viceFx/ps5-fg-revo-fixed30 */
 static volatile bool g_revo_in_menu_now = false; /* flip_hook -> antilag: true while in 60/120fps map/menus */
 static volatile uint64_t g_revo_menu_flips = 0;
+/* RevoFX V1.1.1: atomic progress fed by fsr4_f4.inc and drawn by menu.inc animated loading card */
+static volatile int g_revo_load_phase = 0; /* 0=INIT, 1=BUILDING, 2=READY, 3=FAILED */
+static volatile int g_revo_load_step = 0;
+static volatile int g_revo_load_total = 16;
+static volatile int g_revo_load_fam = 1;   /* 1=FSR 4.1.2, 0=FSR4-SOLIZ */
 static struct revo_hitch g_revo_hitch = {};
 static volatile uint32_t g_revo_hitch_lock = 0;
 static volatile uint32_t g_revo_hitch_dirty = 0;

@@ -107,7 +107,11 @@ int m3b3c_sbx_sweep(void);
 #endif
 #define WORLD_SAMPLE_MS 500
 #define WORLD_MIN_CALLS 8   /* per sample: >= 16 calls/s (the game runs ~40) */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+#define WORLD_SAMPLES 6     /* 3 s of world: start loading RevoFX sooner */
+#else
 #define WORLD_SAMPLES 10    /* in a row: 5 s of world */
+#endif
 #define WORLD_MAX_S (30 * 60)
 
 _Static_assert(VA_REG_DATA + sizeof(struct reg_shared) <= VA_COUNT, "reg_shared overlaps the stub counter");
@@ -1087,7 +1091,7 @@ int main(void) {
     }
     watch_registrations(pid, base, "before the module load");
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    step("RevoFX (FSR4 30fps) is loading.\nIt takes up to a minute. Keep playing, do not close the game.");
+    step("RevoFX V1.1.1: loading FSR4...\nZero blackout - see top-right progress card.");
 #else
     step("Frame generation is loading.\nIt takes up to a minute. Keep playing, do not close the game.");
 #endif

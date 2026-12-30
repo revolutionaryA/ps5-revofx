@@ -47,7 +47,7 @@ static const char *const FG_SETTINGS[] = {
     "fan-70", "fan-65", "fan-60", "fan-55", "fan-50" /* F5f: the Fan row (fan_switch.h) */,
     "f5-nodyn", "f5-pin3", "f5-pin4" /* F5g: the Multiplier row (m3b3/fsr4/f5_pick.h f5_pin_n) */
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    , "upscaler-fsr4", "upscaler-fsr4full", "fsr4-skip-taa", "revo-2k-only", "revo-60hz", "revo-fixed30",
+    , "upscaler-fsr4", "upscaler-fsr4full", "fsr4-skip-taa", "revo-2k-only", "revo-60hz", "revo-120hz", "revo-fixed30",
     "patch-revo-2k30", "patch-revo-4k30", "patch-revo-extreme", "patch-revo-game"
 #endif
 };

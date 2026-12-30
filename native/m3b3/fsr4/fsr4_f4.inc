@@ -3479,6 +3479,9 @@ static void f4_variant_fail(const char *why, bool mem = false)
     else
         g_f4.failed[v] = true;
     g_f4.sw_build = false;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    __atomic_store_n(&g_revo_load_phase, 3, __ATOMIC_RELEASE);
+#endif
 }
 /* handoff 6.3 (swfull, THIET-KE: Fable 12-17): before a live FSR4 <-> FSR4 FULL switch frees the chain in use, the
  * compile arena must have room for the next chain's largest compile (P5h_4 p9 asks ~34 MiB on the console, its
@@ -3550,6 +3553,15 @@ static void f4_build_step(void)
 {
     const bool taa = g_f4.var == F4_VAR_TAA;
     const f4_variant &V = f4_V(g_f4.var);
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    if (!taa)
+    {
+        __atomic_store_n(&g_revo_load_fam, V.family ? 1 : 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_revo_load_total, V.nk + 2, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_revo_load_step, g_f4.step, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_revo_load_phase, 1, __ATOMIC_RELEASE);
+    }
+#endif
     if (taa && g_f4.step == 0 && g_f4.pipe[F4_PIPE_PASS] == VK_NULL_HANDLE)
     {
         (void)f4_pass_compile(); /* a step of its own (the slow one); without it the blocks have no bent reads */
@@ -3584,6 +3596,10 @@ static void f4_build_step(void)
             return;
         }
         g_f4.step++;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        if (!taa)
+            __atomic_store_n(&g_revo_load_step, g_f4.step, __ATOMIC_RELEASE);
+#endif
         return;
     }
     if (g_f4.step == V.nk)
@@ -3637,6 +3653,10 @@ static void f4_build_step(void)
             return;
         }
         g_f4.step++;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        if (!taa)
+            __atomic_store_n(&g_revo_load_step, g_f4.step, __ATOMIC_RELEASE);
+#endif
         return;
     }
     /* the sets; the history, the recurrent state and the exposure state start as whatever the memory held: the first
@@ -3790,6 +3810,10 @@ static void f4_build_step(void)
     g_f4.said_first = false;
     g_f4.phase = F4P_READY;
     g_f4.sw_build = false;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    __atomic_store_n(&g_revo_load_step, __atomic_load_n(&g_revo_load_total, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+    __atomic_store_n(&g_revo_load_phase, 2, __ATOMIC_RELEASE);
+#endif
     g_f4c.rebuilds++;
     __atomic_store_n(&g_f4_jlog_req, g_f4_jlog_req + 1u, __ATOMIC_RELEASE); /* F4e: the jitter's phase, 12 calls */
     __atomic_store_n(&g_f4_cen_req, g_f4_cen_req + 1u, __ATOMIC_RELEASE);   /* F4f: the TAA's census, 8 frames */
@@ -6605,6 +6629,12 @@ static void f4_defer(VkDevice device, VmaAllocator allocator, uint32_t qf)
     g_f4.va = allocator;
     g_f4.qf = qf;
     g_f4.var = -1;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    __atomic_store_n(&g_revo_load_phase, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_revo_load_step, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_revo_load_total, 16, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_revo_load_fam, sw_on("/data/viceFx/ps5-fg-upscaler-fsr4full") ? 1 : 0, __ATOMIC_RELAXED);
+#endif
     {
         const int fd = open(F4_LOG, O_WRONLY | O_CREAT | O_TRUNC, 0777); /* a new log each session */
         if (fd >= 0)

@@ -528,6 +528,35 @@ static void test_revo_web(void)
     revo_web_stop(&w);
 }
 
+static void test_revo_load_ui(void)
+{
+    CHECK(REVO_HZ_60 == 0 && REVO_HZ_120 == 1 && REVO_HZ_FIXED30 == 2,
+          "default Menu FPS / Hz is zero-blackout REVO_HZ_60");
+    CHECK(strcmp(MD_IT[IT_REVOHZ].vals[0], "60HZ (NO BLACK)") == 0, "IT_REVOHZ[0] label");
+    static uint16_t cv[MS_W * MS_H * 4];
+    static uint32_t col[MS_W * MS_H];
+    static uint8_t alpha[MS_W * MS_H];
+    const md_revo_load cases[] = {
+        {0, 0, 16, 1, 0},
+        {0, 0, 16, 1, 7},
+        {1, 6, 16, 1, 12},
+        {1, 14, 16, 0, 21},
+        {2, 16, 16, 1, 30},
+        {3, 3, 16, 0, 35},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        md_render_revo_load(cv, cases[i]);
+        size_t lit = 0;
+        for (size_t p = 0; p < (size_t)MS_W * MS_H; p++)
+            if (cv[p * 4 + 3] > 0)
+                lit++;
+        CHECK(lit > 20000u, "load card case %zu has visible pixels (got %zu)", i, lit);
+        md_convert(cv, col, alpha, false, MS_W, MS_H);
+        md_convert(cv, col, alpha, true, MS_W, MS_H);
+    }
+}
+
 int main(void)
 {
     test_revo_tables();
@@ -538,6 +567,7 @@ int main(void)
     test_revo_hitch();
     test_revo_guard();
     test_revo_web();
+    test_revo_load_ui();
     printf("revofx_test: %s (%d checks, %d failed)\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

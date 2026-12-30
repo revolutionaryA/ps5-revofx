@@ -574,11 +574,24 @@ static bool menu_stats_on(void)
 static char g_note[2][40];
 static volatile uint64_t g_note_t0 = 0, g_note_ns = 0; /* shown from t0 (tsc) for ns; 0: none */
 static volatile uint32_t g_note_seq = 0;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+static volatile bool g_revo_load_show = false;
+static bool menu_note_explicit_on(void)
+{
+    const uint64_t t0 = __atomic_load_n(&g_note_t0, __ATOMIC_ACQUIRE);
+    return t0 != 0 && TSC_NS(t0, tsc()) < __atomic_load_n(&g_note_ns, __ATOMIC_ACQUIRE);
+}
+static bool menu_note_on(void)
+{
+    return __atomic_load_n(&g_revo_load_show, __ATOMIC_ACQUIRE) || menu_note_explicit_on();
+}
+#else
 static bool menu_note_on(void)
 {
     const uint64_t t0 = __atomic_load_n(&g_note_t0, __ATOMIC_ACQUIRE);
     return t0 != 0 && TSC_NS(t0, tsc()) < __atomic_load_n(&g_note_ns, __ATOMIC_ACQUIRE);
 }
+#endif
 static void menu_note(const char *l1, const char *l2, unsigned ms)
 {
     snprintf(g_note[0], sizeof(g_note[0]), "%s", l1 ? l1 : "");
@@ -1887,7 +1900,7 @@ static int menu_mode_from_switches(void)
 static bool menu_hz_wanted(void)
 {
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    return g_ival[IT_REVOHZ] == REVO_HZ_AUTO;
+    return g_ival[IT_REVOHZ] == REVO_HZ_120;
 #else
     const int m = g_ival[IT_MODE];
     return m == MODE_OTHER ? flag_on("patch-120hz") : m == MODE_40_120 || m == MODE_60_120;
@@ -2082,8 +2095,8 @@ static void menu_read_values(void)
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     g_ival[IT_REVO2K] = flag_on("revo-2k-only") ? 1 : 0; /* RevoFX: 2K-only VRAM boost (-384 MiB / 5852 MiB) */
     g_ival[IT_REVOHZ] = flag_on("revo-fixed30") ? REVO_HZ_FIXED30
-                        : flag_on("revo-60hz")  ? REVO_HZ_60
-                                                : REVO_HZ_AUTO;
+                        : flag_on("revo-120hz") ? REVO_HZ_120
+                                                : REVO_HZ_60;
 #endif
 #endif
     g_out_pick = flag_on("output-4k") ? OUT_4K : OUT_1440;
@@ -2345,7 +2358,7 @@ static void menu_write_switches(void)
     flag_set("lodbias-auto", g_ival[IT_LODBIAS] == 1); /* live: lod_bias.inc */
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     flag_set("revo-2k-only", g_ival[IT_REVO2K] == 1); /* RevoFX: 2K-only VRAM boost (-384 MiB / 5852 MiB, next launch) */
-    flag_set("revo-60hz", g_ival[IT_REVOHZ] == REVO_HZ_60);
+    flag_set("revo-120hz", g_ival[IT_REVOHZ] == REVO_HZ_120);
     flag_set("revo-fixed30", g_ival[IT_REVOHZ] == REVO_HZ_FIXED30);
 #endif
     if (g_ival[IT_OVLPOS] != OVLPOS_CORNER) /* live (menu_bar_kind, 5 s); the corner set by hand is left alone */
@@ -2406,10 +2419,10 @@ static void menu_hz_bringup(int32_t handle)
 {
     g_hz_handle = handle;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    /* RevoFX AUTO 120HZ: automatically probe & enable 120 Hz once at bring-up when supported by the TV/monitor
-     * (60 Hz displays cleanly stay at 60 Hz). Keeps 3D gameplay locked at 30.00 fps (4 vblanks) while unlocking
-     * Pause Menu / Map / Settings to 60-120 fps with zero HDMI blackouts. */
-    const bool want = !flag_on("revo-60hz") && !flag_on("revo-fixed30");
+    /* RevoFX V1.1.1: default 60HZ (NO BLACK) keeps GTA VI's launch 60 Hz HDMI signal (zero mid-game black screen,
+     * full 4K RGB 4:4:4 HDR, 30 fps gameplay + 60 fps map/menus). Only switch HDMI to 120 Hz if user opts into
+     * revo-120hz (causes ~4 s TV HDMI resync). */
+    const bool want = flag_on("revo-120hz") && !flag_on("revo-fixed30");
 #else
     const bool want = flag_on("patch-120hz");
 #endif
@@ -3491,10 +3504,32 @@ static void *menu_thread(void *arg)
     uint32_t drawn_change = 0, drawn_stat = 0, s_drawn_stat = 0;
     int drawn_hdr = -1, s_drawn_hdr = -1;
     uint64_t s_drawn_t = 0;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    const uint64_t revo_load_t0 = tsc();
+    uint64_t revo_load_done_t0 = 0, revo_load_last_draw = 0;
+    uint32_t revo_load_tick = 0;
+    bool revo_load_finished = false;
+    __atomic_store_n(&g_revo_load_show, true, __ATOMIC_RELEASE);
+#endif
     for (;;)
     {
         lang_step();
         mgg_write_pending(); /* F4z2 part B: the Game graphics own choices -> their file (here: off the frame path) */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        if (!revo_load_finished)
+        {
+            const uint64_t lt = tsc();
+            const int lph = __atomic_load_n(&g_revo_load_phase, __ATOMIC_ACQUIRE);
+            if (lph >= 2 && revo_load_done_t0 == 0)
+                revo_load_done_t0 = lt;
+            if ((revo_load_done_t0 != 0 && TSC_NS(revo_load_done_t0, lt) >= 4000000000ull) ||
+                TSC_NS(revo_load_t0, lt) >= 45000000000ull)
+            {
+                revo_load_finished = true;
+                __atomic_store_n(&g_revo_load_show, false, __ATOMIC_RELEASE);
+            }
+        }
+#endif
         /* the status banner: what to say now */
         {
             static int said_on = 0, ul_was = 0;
@@ -3576,7 +3611,39 @@ static void *menu_thread(void *arg)
         /* the stats overlay: once a second (new fps, new readings), or when the format changes */
         const uint32_t st = g_mstat_seq;
         const uint64_t now = tsc();
-        /* the status banner: only when its text changes (it has no numbers of its own to refresh) */
+        /* the status banner: explicit note takes priority; otherwise RevoFX animated loading card while active */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        const bool exp_note = menu_note_explicit_on();
+        const bool load_card = !exp_note && !open && __atomic_load_n(&g_revo_load_show, __ATOMIC_ACQUIRE);
+        if (load_card && (__atomic_load_n(&g_bpic.front, __ATOMIC_SEQ_CST) < 0 ||
+                          (int)hdr != b_drawn_hdr || TSC_NS(revo_load_last_draw, now) >= 80000000ull))
+        {
+            md_revo_load ld = {};
+            ld.phase = __atomic_load_n(&g_revo_load_phase, __ATOMIC_ACQUIRE);
+            ld.step = __atomic_load_n(&g_revo_load_step, __ATOMIC_RELAXED);
+            ld.total = __atomic_load_n(&g_revo_load_total, __ATOMIC_RELAXED);
+            ld.family = __atomic_load_n(&g_revo_load_fam, __ATOMIC_RELAXED);
+            ld.tick = revo_load_tick++;
+            md_render_revo_load(g_bpic.cv, ld);
+            const int back = pic_back(g_bpic);
+            md_convert(g_bpic.cv, g_bpic.col[back], g_bpic.alpha[back], hdr, MS_W, MS_H);
+            pic_publish(g_bpic, back, hdr);
+            b_drawn_seq = g_note_seq - 1u; /* force redraw if an explicit note replaces it later */
+            b_drawn_hdr = hdr;
+            revo_load_last_draw = now;
+        }
+        else if (exp_note && (__atomic_load_n(&g_bpic.front, __ATOMIC_SEQ_CST) < 0 || g_note_seq != b_drawn_seq ||
+                              (int)hdr != b_drawn_hdr))
+        {
+            md_stats_view bv = {};
+            bv.rows = false, bv.right = true, bv.note1 = g_note[0], bv.note2 = g_note[1];
+            md_render_stats(g_bpic.cv, bv);
+            const int back = pic_back(g_bpic);
+            md_convert(g_bpic.cv, g_bpic.col[back], g_bpic.alpha[back], hdr, MS_W, MS_H);
+            pic_publish(g_bpic, back, hdr);
+            b_drawn_seq = g_note_seq, b_drawn_hdr = hdr;
+        }
+#else
         if (note && (__atomic_load_n(&g_bpic.front, __ATOMIC_SEQ_CST) < 0 || g_note_seq != b_drawn_seq ||
                      (int)hdr != b_drawn_hdr))
         {
@@ -3588,6 +3655,7 @@ static void *menu_thread(void *arg)
             pic_publish(g_bpic, back, hdr);
             b_drawn_seq = g_note_seq, b_drawn_hdr = hdr;
         }
+#endif
         static int s_drawn_kind = -1;
         const int kind = stats ? menu_bar_kind() : s_drawn_kind; /* F4z: the bar (1 top, 2 bottom) or the corner (0) */
         if (stats && (__atomic_load_n(&g_spic.front, __ATOMIC_SEQ_CST) < 0 || st != s_drawn_stat ||

@@ -78,6 +78,7 @@ struct revo_web {
 
 static const char *const k_revo_web_switches[] = {
     "antilag",
+    "revo-120hz",
     "revo-fixed30",
     "f4-soliz",
     "ul-out4k",
@@ -115,7 +116,8 @@ static const char k_revo_web_html[] =
     "<button class=btn onclick='loadLog(cur)'>Refresh / 刷新</button>"
     "<a class=btn id=dl href='#'>report.zip</a></div><pre id=log>-</pre></div>"
     "<script>"
-    "const NAMES=[['antilag','Anti-Lag (低延迟)'],['revo-fixed30','Fixed 30 ALL (全30帧)'],"
+    "const NAMES=[['antilag','Anti-Lag (低延迟)'],['revo-120hz','120Hz HDMI (菜单120帧/切信号会黑屏)'],"
+    "['revo-fixed30','Fixed 30 ALL (全30帧)'],"
     "['f4-soliz','FSR4-SOLIZ 模型'],['ul-out4k','Output 4K (输出4K)'],"
     "['revo-2k-only','2K-Only VRAM (仅2K显存)'],['patch-noblur','No Motion Blur (关模糊)'],"
     "['patch-weather','Dynamic Weather (动态天气)']];"
