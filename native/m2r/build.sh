@@ -24,7 +24,7 @@ export LLVM_CONFIG=$LLVM_BIN/llvm-config
 sha256_full() { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1"; }
 B=/tmp/ps5-m2r; rm -rf "$B"; mkdir -p "$B"
 
-"$LLVM_BIN/clang" --target=x86_64-unknown-none-elf -O2 -fPIC -ffreestanding -fno-builtin -fno-stack-protector \
+"$LLVM_BIN/clang" --target=x86_64-unknown-none-elf -Os -fPIC -ffreestanding -fno-builtin -fno-stack-protector \
   -fno-jump-tables -mno-red-zone -mgeneral-regs-only -fno-asynchronous-unwind-tables -fno-unwind-tables \
   -I"$HERE" -c "$HERE/reghook.c" -o "$B/reghook.o"
 "$LLD_BIN" -T "$HERE/reghook.ld" --no-pie -o "$B/reghook.elf" "$B/reghook.o" 2>&1 | grep -v 'no version information\|cannot find entry' || true
@@ -53,6 +53,10 @@ with open(sys.argv[2], 'w') as f:
     f.write("};\n")
 print(f"reghook.bin {len(b)} bytes, placeholder once")
 EOF
+
+if [ "${BLOB_ONLY:-0}" = 1 ]; then
+  exit 0
+fi
 
 for p in m2r m2inj; do
   [ -f "$HERE/$p.c" ] || continue

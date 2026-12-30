@@ -23,6 +23,20 @@ reg_entry(uint64_t handle, uint64_t set_index, uint64_t start_index, uint64_t bu
           uint64_t a7, uint64_t a8) {
     struct reg_shared *s = sp();
     s->seen_calls++;
+    /* RevoFX V2.4: auto-enable 120Hz on supported displays at game boot before first RegisterBuffers2
+     * (same timing as PS Patch System user_videoout_120hz: zero mid-game HDMI blackout). */
+    if (s->want_120hz && s->hz120_state == 0 && s->fn_is_out_sup && s->fn_cfg_out) {
+        typedef int32_t (*vo5_t)(int32_t, uint32_t, const void *, const void *, const void *);
+        const int32_t sup = ((vo5_t)s->fn_is_out_sup)((int32_t)handle, 15u, 0, 0, 0);
+        s->hz120_sup = (int64_t)sup;
+        if (sup > 0) {
+            const int32_t cfg = ((vo5_t)s->fn_cfg_out)((int32_t)handle, 15u, 0, 0, 0);
+            s->hz120_rc = (int64_t)cfg;
+            s->hz120_state = (cfg == 0) ? 2u : 3u;
+        } else {
+            s->hz120_state = 1u;
+        }
+    }
     /* install the second-allocator hook (13.00): the 6.2 GiB call goes through a different import
      * (0x800299610) than libkernel's AllocateDirectMemory. Patch its GOT slot here, at registration,
      * on the game's main thread - where direct-memory queries/allocations actually work. */

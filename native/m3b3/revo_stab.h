@@ -66,8 +66,8 @@ static const revo_stab_def k_revo_stab_defs[REVO_STAB_NROWS] = {
     {REVO_STAB_SEC_CORE, "Sharpness", "FSR4 RCAS sharpening pass (live).", 4, {"OFF", "LOW", "MED", "HIGH"}},
     {REVO_STAB_SEC_CORE, "2K-only VRAM boost", "Drops 4K FSR4 pool to free extra VRAM (next launch).", 2,
      {"OFF", "ON (+640M)"}},
-    {REVO_STAB_SEC_CORE, "Menu FPS / Hz", "30fps gameplay; 60/120fps menus & map.", 3,
-     {"60HZ (NO BLACK)", "120HZ (HDMI)", "30 ALL"}},
+    {REVO_STAB_SEC_CORE, "Menu FPS / Hz", "Auto 120Hz at boot if supported; 30fps gameplay, 60-120fps menus.", 3,
+     {"AUTO 120HZ", "60HZ (FORCE)", "30 ALL"}},
     {REVO_STAB_SEC_CORE, "Anti-Lag", "Zero-polling passive low-latency pacing (live).", 2, {"OFF", "ON"}},
     /* Section 2: Visuals & System (7 rows) */
     {REVO_STAB_SEC_VIS, "Vignette", "Screen corner darkening. OFF by default (live).", 2, {"OFF", "GAME"}},

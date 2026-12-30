@@ -29,6 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../m3b3/revo_cache.h"
+#include "../m3b3/revo_vrr.h"
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
@@ -69,6 +70,8 @@ struct revo_web {
     int listen_fd;
     int port;
     char base_dir[160];
+    char vrr_dir[160];
+    char vrr_log[160];
     char key[REVO_WEB_KEY_LEN + 2];
     char addr[32];
     int wrong_tries;
@@ -80,7 +83,7 @@ struct revo_web {
 static const char *const k_revo_web_switches[] = {
     /* Core upscaler & frame rate */
     "antilag",
-    "revo-120hz",
+    "revo-60hz",
     "revo-fixed30",
     "revo-2k-only",
     "output-4k",
@@ -105,7 +108,7 @@ static const char *const k_revo_web_switches[] = {
 static const char k_revo_web_html[] =
     "<!doctype html><html lang=zh><head><meta charset=utf-8>"
     "<meta name=viewport content='width=device-width,initial-scale=1'>"
-    "<title>RevoFX V2.3</title><style>"
+    "<title>RevoFX V2.4</title><style>"
     ":root{color-scheme:dark;--bg:#0b0e16;--card:#141a28;--bd:#27324a;--tx:#e8edf7;--mu:#8e9bb6;--ac:#4cc9f0;--ok:#34d399;--er:#f87171}"
     "*{box-sizing:border-box}body{margin:0;padding:12px;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--tx)}"
     "h1{margin:0 0 8px;font-size:18px;letter-spacing:.4px}h2{margin:0 0 8px;font-size:13px;color:var(--mu);text-transform:uppercase}"
@@ -120,12 +123,13 @@ static const char k_revo_web_html[] =
     ".st{font-size:12px;color:var(--mu)}.ok{color:var(--ok)}.er{color:var(--er)}"
     "input{width:110px;padding:5px 8px;border-radius:8px;border:1px solid var(--bd);background:#090c13;color:var(--tx)}"
     "</style></head><body>"
-    "<h1>RevoFX V2.3 <span class=st id=st>...</span></h1>"
+    "<h1>RevoFX V2.4 <span class=st id=st>...</span></h1>"
     "<div class=card><h2>Status / 实时状态</h2>"
     "<div id=pinbox style='display:none;margin-bottom:8px'>PIN: <input id=pin maxlength=6> <button class=btn onclick='savePin()'>OK</button></div>"
     "<div class=st id=info>Loading...</div><pre id=sum style='margin-top:8px;max-height:130px'></pre>"
     "<div style='margin-top:8px'><button class=btn onclick='clearCache()'>Clear Shader Cache / 清空缓存</button> <span class=st id=cmsg></span></div></div>"
     "<div class=card><h2>Core / 核心超分与帧率</h2><div id=sw1></div></div>"
+    "<div class=card><h2>VRR / FreeSync (vrr-on.elf)</h2><div class=st id=vrrst style='margin-bottom:6px'>-</div><div id=swv></div></div>"
     "<div class=card><h2>Visuals / 画面净化与补丁</h2><div id=sw2></div></div>"
     "<div class=card><h2>Emergency / 高级应急 (A5)</h2><div id=sw3></div></div>"
     "<div class=card><h2>Logs / 实时日志</h2><div class=tabs id=tabs></div>"
@@ -133,14 +137,15 @@ static const char k_revo_web_html[] =
     "<button class=btn onclick='loadLog(cur)'>Refresh / 刷新</button>"
     "<a class=btn id=dl href='#'>report.zip</a></div><pre id=log>-</pre></div>"
     "<script>"
-    "const G1=[['antilag','Anti-Lag (低延迟)'],['revo-120hz','120Hz HDMI (切信号黑屏)'],"
+    "const G1=[['antilag','Anti-Lag (低延迟)'],['revo-60hz','Force 60Hz (强制60Hz, 默认启动自动120Hz)'],"
     "['revo-fixed30','Fixed 30 ALL (全30帧)'],['revo-2k-only','2K-Only VRAM (仅2K显存)'],"
     "['output-4k','Output 4K (输出4K)'],['render-1080','Render 1080P (渲染1080P)'],['render-720','Render 720P (渲染720P)']];"
+    "const GV=[['lfc-even','LFC Even Cadence (防闪烁/OLED推荐)'],['lfc-off','Disable LFC (仅保留FreeSync, 关LFC)']];"
     "const G2=[['revo-vig-on','保留原版暗角 (默认关)'],['revo-ca-on','保留原版色差 (默认关)'],"
     "['revo-grain-on','保留原版胶片颗粒 (默认关)'],['patch-noblur','关闭动态模糊 (默认开)'],"
     "['patch-weather-off','关闭动态天气 (默认开)'],['patch-skipintro','跳过片头']];"
     "const G3=[['fsr4-run-taa','应急: 不跳过原生 TAA'],['upscale-reset','应急: 重启重置超分'],['stab-off','关闭原生暂停设置页'],['vkdbg','应急: 开启驱动 ISA 调试日志'],['nocache','应急: 禁用 Shader 磁盘缓存']];"
-    "const LOGS=['hitch','cache','budget','run','fsr4','loader','auto'];let cur='hitch';"
+    "const LOGS=['hitch','vrr','cache','budget','run','fsr4','loader','auto'];let cur='hitch';"
     "let K=new URLSearchParams(location.search).get('k')||localStorage.getItem('rk')||'';"
     "if(K)localStorage.setItem('rk',K);"
     "function savePin(){K=document.getElementById('pin').value.trim();localStorage.setItem('rk',K);refresh();}"
@@ -150,6 +155,15 @@ static const char k_revo_web_html[] =
     "const sp=document.createElement('span');sp.textContent=lbl;"
     "const bt=document.createElement('button');bt.className='pill'+(on?' on':'');bt.textContent=on?'ON':'OFF';"
     "bt.onclick=()=>setSw(id,on?0:1);row.append(sp,bt);el.append(row);});}"
+    "function fillVrr(d){const el=document.getElementById('swv');el.innerHTML='';"
+    "document.getElementById('vrrst').textContent=d.vrr||'vrr: absent';"
+    "const m={'lfc-even':!!d.vrr_even,'lfc-off':!!d.vrr_off};"
+    "GV.forEach(([id,lbl])=>{const on=!!m[id];"
+    "const row=document.createElement('div');row.className='row';"
+    "const sp=document.createElement('span');sp.textContent=lbl;"
+    "const bt=document.createElement('button');bt.className='pill'+(on?' on':'');bt.textContent=on?'ON':'OFF';"
+    "bt.onclick=()=>setVrr(id,on?0:1);row.append(sp,bt);el.append(row);});}"
+    "async function setVrr(id,v){await fetch('/api/vrr?k='+encodeURIComponent(K)+'&sw='+id+'&v='+v,{method:'POST'});refresh();}"
     "async function refresh(){"
     "try{const r=await fetch('/api/state?k='+encodeURIComponent(K));"
     "if(r.status===401||r.status===429){document.getElementById('pinbox').style.display='block';"
@@ -158,8 +172,8 @@ static const char k_revo_web_html[] =
     "const d=await r.json();"
     "document.getElementById('st').innerHTML=d.game_running?'<span class=ok>IN GAME</span>':'IDLE';"
     "document.getElementById('info').textContent='Health: '+(d.healthy?'OK (>=300f)':'Pending')+' · Port '+d.port;"
-    "document.getElementById('sum').textContent=(d.cache||'cache: pending')+'\\n'+(d.budget||'budget: pending')+'\\n'+(d.hitch||'no hitch log')+'\\n'+(d.run||'no run log');"
-    "fillGrp('sw1',G1,d);fillGrp('sw2',G2,d);fillGrp('sw3',G3,d);"
+    "document.getElementById('sum').textContent=(d.vrr||'vrr: pending')+'\\n'+(d.cache||'cache: pending')+'\\n'+(d.budget||'budget: pending')+'\\n'+(d.hitch||'no hitch log')+'\\n'+(d.run||'no run log');"
+    "fillGrp('sw1',G1,d);fillVrr(d);fillGrp('sw2',G2,d);fillGrp('sw3',G3,d);"
     "document.getElementById('dl').href='/report.zip?k='+encodeURIComponent(K);"
     "}catch(e){document.getElementById('st').textContent='OFFLINE';}}"
     "async function clearCache(){if(!confirm('清空 Shader 缓存？下次启动会重新编译一次。'))return;"
@@ -309,6 +323,8 @@ static inline int revo_web_init(struct revo_web *w, const char *base_dir, int po
     w->listen_fd = -1;
     w->port = port;
     snprintf(w->base_dir, sizeof(w->base_dir), "%s", base_dir);
+    snprintf(w->vrr_dir, sizeof(w->vrr_dir), "%s", REVO_VRR_DIR);
+    snprintf(w->vrr_log, sizeof(w->vrr_log), "%s", REVO_VRR_LOG);
     for (int i = 0; i < REVO_WEB_MAX_CLIENTS; i++) {
         w->c[i].fd = -1;
         w->c[i].file_fd = -1;
@@ -452,7 +468,19 @@ static inline void revo_web_prep_reply(struct revo_web_client *cl, int code, con
 
 static inline void revo_web_build_state(struct revo_web *w, struct revo_web_client *cl,
                                         int game_running, int healthy, int64_t now) {
-    char p[256], hraw[384], rraw[384], braw[256], craw[256], hesc[512], resc[512], besc[384], cesc[384];
+    char p[256], hraw[384], rraw[384], braw[256], craw[256], vraw[256], hesc[512], resc[512], besc[384], cesc[384], vesc[384];
+    struct revo_vrr_status vst;
+    memset(&vst, 0, sizeof(vst));
+    (void)revo_vrr_probe(w->vrr_dir, &vst);
+    snprintf(p, sizeof(p), "%s/ps5-framegen-logs/ps5-revo-vrr.txt", w->base_dir);
+    revo_web_read_first_line(p, vraw, sizeof(vraw));
+    if (vraw[0] == '\0') {
+        (void)revo_vrr_format_summary(&vst, 0u, 0.0, vraw, sizeof(vraw));
+        char *nl = strpbrk(vraw, "\r\n");
+        if (nl)
+            *nl = '\0';
+    }
+    revo_web_json_esc(vraw, vesc, sizeof(vesc));
     snprintf(p, sizeof(p), "%s/ps5-framegen-logs/ps5-revo-hitch.txt", w->base_dir);
     revo_web_read_first_line(p, hraw, sizeof(hraw));
     revo_web_json_esc(hraw, hesc, sizeof(hesc));
@@ -481,8 +509,12 @@ static inline void revo_web_build_state(struct revo_web *w, struct revo_web_clie
 
     size_t pos = 0;
     int n = snprintf(cl->body, sizeof(cl->body),
-                     "{\"game_running\":%d,\"healthy\":%d,\"port\":%d,\"cache\":\"%s\",\"budget\":\"%s\",\"hitch\":\"%s\",\"run\":\"%s\",\"switches\":{",
-                     game_running ? 1 : 0, healthy ? 1 : 0, w->port, cesc, besc, hesc, resc);
+                     "{\"game_running\":%d,\"healthy\":%d,\"port\":%d,"
+                     "\"vrr\":\"%s\",\"vrr_active\":%d,\"vrr_even\":%d,\"vrr_off\":%d,"
+                     "\"cache\":\"%s\",\"budget\":\"%s\",\"hitch\":\"%s\",\"run\":\"%s\",\"switches\":{",
+                     game_running ? 1 : 0, healthy ? 1 : 0, w->port,
+                     vesc, vst.lfc_active ? 1 : 0, vst.lfc_even ? 1 : 0, vst.lfc_off ? 1 : 0,
+                     cesc, besc, hesc, resc);
     pos = n > 0 ? (size_t)n : 0;
     for (size_t i = 0; i < REVO_WEB_NSWITCHES && pos + 64 < sizeof(cl->body); i++) {
         snprintf(p, sizeof(p), "%s/ps5-fg-%s", w->base_dir, k_revo_web_switches[i]);
@@ -590,20 +622,44 @@ static inline void revo_web_handle_request(struct revo_web *w, struct revo_web_c
         return;
     }
 
+    if (strcmp(method, "POST") == 0 && strcmp(target, "/api/vrr") == 0) {
+        char sw[64], vs[8];
+        if (!revo_web_query_get(query, "sw", sw, sizeof(sw)) ||
+            !revo_web_query_get(query, "v", vs, sizeof(vs)) ||
+            !revo_vrr_flag_allowed(sw) ||
+            (strcmp(vs, "0") != 0 && strcmp(vs, "1") != 0)) {
+            revo_web_prep_reply(cl, 400, "Bad Request", "text/plain", "invalid vrr flag\n", 17, now);
+            return;
+        }
+        (void)revo_vrr_set_flag(w->vrr_dir, sw, vs[0] == '1');
+        revo_web_build_state(w, cl, game_running, healthy, now);
+        return;
+    }
+
     if (strcmp(method, "GET") == 0 && strcmp(target, "/api/log") == 0) {
         char tag[32];
         if (!revo_web_query_get(query, "f", tag, sizeof(tag))) {
             revo_web_prep_reply(cl, 400, "Bad Request", "text/plain", "missing f\n", 10, now);
             return;
         }
-        const char *fname = revo_web_log_file(tag);
-        if (!fname) {
-            revo_web_prep_reply(cl, 400, "Bad Request", "text/plain", "unknown log\n", 12, now);
-            return;
+        int fd = -1;
+        if (strcmp(tag, "vrr") == 0) {
+            fd = open(w->vrr_log, O_RDONLY);
+            if (fd < 0) {
+                char p[256];
+                snprintf(p, sizeof(p), "%s/ps5-framegen-logs/ps5-revo-vrr.txt", w->base_dir);
+                fd = open(p, O_RDONLY);
+            }
+        } else {
+            const char *fname = revo_web_log_file(tag);
+            if (!fname) {
+                revo_web_prep_reply(cl, 400, "Bad Request", "text/plain", "unknown log\n", 12, now);
+                return;
+            }
+            char p[256];
+            snprintf(p, sizeof(p), "%s/ps5-framegen-logs/%s", w->base_dir, fname);
+            fd = open(p, O_RDONLY);
         }
-        char p[256];
-        snprintf(p, sizeof(p), "%s/ps5-framegen-logs/%s", w->base_dir, fname);
-        const int fd = open(p, O_RDONLY);
         if (fd < 0) {
             revo_web_prep_reply(cl, 404, "Not Found", "text/plain", "log not found\n", 14, now);
             return;

@@ -43,6 +43,7 @@
 #include "../../m3b3/revo_hdr_detect.h"
 #include "../../m3b3/revo_menu_v2.h"
 #include "../../m3b3/revo_rest.h"
+#include "../../m3b3/revo_vrr.h"
 #include "../../m3b3/revo_stab.h"
 #include "../../m3b3/menu_draw.h"
 
@@ -485,14 +486,23 @@ static void test_revo_web(void)
 
     struct revo_web w;
     CHECK(revo_web_init(&w, dir, 0) == 1 && w.port > 0, "WebUI binds ephemeral port");
+    char vdir[256], vlog[320];
+    snprintf(vdir, sizeof(vdir), "%s/vrr-unlock", dir);
+    snprintf(vlog, sizeof(vlog), "%s/vrr-lfcd.txt", dir);
+    snprintf(w.vrr_dir, sizeof(w.vrr_dir), "%s", vdir);
+    snprintf(w.vrr_log, sizeof(w.vrr_log), "%s", vlog);
+    {
+        FILE *vf = fopen(vlog, "w");
+        if (vf) { fputs("lfcd: VRR active 48-120Hz\n", vf); fclose(vf); }
+    }
     char req[512], resp[8192];
 
     /* 1. GET / serves HTML without PIN */
     CHECK(web_exchange(&w, "GET / HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp)) > 0 &&
-              strstr(resp, "200 OK") && strstr(resp, "RevoFX V2.3") && strstr(resp, "fsr4-run-taa") &&
+              strstr(resp, "200 OK") && strstr(resp, "RevoFX V2.4") && strstr(resp, "fsr4-run-taa") &&
               strstr(resp, "stab-off") && strstr(resp, "vkdbg") && strstr(resp, "nocache") &&
-              strstr(resp, "/api/cache-clear"),
-          "WebUI GET / serves V2.3 HTML");
+              strstr(resp, "/api/cache-clear") && strstr(resp, "/api/vrr") && strstr(resp, "revo-60hz"),
+          "WebUI GET / serves V2.4 HTML");
     /* 1b. Verify HTML fits comfortably in static response buffer without truncation */
     CHECK(strlen(k_revo_web_html) < 14000u, "WebUI HTML size %zu fits static buffer", strlen(k_revo_web_html));
     /* 2. Missing PIN returns 401 */
@@ -503,8 +513,10 @@ static void test_revo_web(void)
     snprintf(req, sizeof(req), "GET /api/state?k=%s HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
               strstr(resp, "200 OK") && strstr(resp, "\"game_running\":1") && strstr(resp, "\"cache\":") &&
-              strstr(resp, "\"budget\":") && strstr(resp, "revo_hitch: frames=300"),
-          "WebUI /api/state returns live JSON with cache and budget");
+              strstr(resp, "\"budget\":") && strstr(resp, "\"vrr\":") && strstr(resp, "\"vrr_active\":0") &&
+              strstr(resp, "\"vrr_even\":0") && strstr(resp, "\"vrr_off\":0") && strstr(resp, "\"revo-60hz\":0") &&
+              strstr(resp, "revo_hitch: frames=300"),
+          "WebUI /api/state returns live JSON with vrr, cache, and budget");
     /* 4. POST /api/set toggles allowlisted switch */
     snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=antilag&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
@@ -548,11 +560,27 @@ static void test_revo_web(void)
         struct stat st;
         CHECK(stat(cbin, &st) != 0 && stat(ckeep, &st) == 0, "WebUI /api/cache-clear preserves unrelated file");
     }
-    /* 6. GET /api/log?f=hitch returns log contents */
+    /* 5d. V2.4 POST /api/vrr toggles allowlisted lfc-even / lfc-off and rejects bad flags */
+    snprintf(req, sizeof(req), "POST /api/vrr?k=%s&sw=lfc-even&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
+              strstr(resp, "200 OK") && strstr(resp, "\"vrr_even\":1"),
+          "WebUI /api/vrr enables lfc-even");
+    snprintf(req, sizeof(req), "POST /api/vrr?k=%s&sw=lfc-even&v=0 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
+              strstr(resp, "200 OK") && strstr(resp, "\"vrr_even\":0"),
+          "WebUI /api/vrr disables lfc-even");
+    snprintf(req, sizeof(req), "POST /api/vrr?k=%s&sw=badflag&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 && strstr(resp, "400 Bad Request"),
+          "WebUI /api/vrr rejects disallowed flag");
+    /* 6. GET /api/log?f=hitch and f=vrr return log contents */
     snprintf(req, sizeof(req), "GET /api/log?k=%s&f=hitch HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
               strstr(resp, "200 OK") && strstr(resp, "frames=300"),
           "WebUI /api/log?f=hitch works");
+    snprintf(req, sizeof(req), "GET /api/log?k=%s&f=vrr HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
+              strstr(resp, "200 OK") && strstr(resp, "lfcd: VRR active 48-120Hz"),
+          "WebUI /api/log?f=vrr works");
     /* 7. Brute-force lockout after 5 wrong PINs -> 429 */
     for (int i = 0; i < 4; i++)
         (void)web_exchange(&w, "GET /api/state?k=000000 HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp));
@@ -565,9 +593,11 @@ static void test_revo_web(void)
 
 static void test_revo_load_ui(void)
 {
-    CHECK(REVO_HZ_60 == 0 && REVO_HZ_120 == 1 && REVO_HZ_FIXED30 == 2,
-          "default Menu FPS / Hz is zero-blackout REVO_HZ_60");
-    CHECK(strcmp(MD_IT[IT_REVOHZ].vals[0], "60HZ (NO BLACK)") == 0, "IT_REVOHZ[0] label");
+    CHECK(REVO_HZ_AUTO120 == 0 && REVO_HZ_60 == 1 && REVO_HZ_FIXED30 == 2,
+          "default Menu FPS / Hz is boot auto-120Hz REVO_HZ_AUTO120");
+    CHECK(strcmp(MD_IT[IT_REVOHZ].vals[0], "AUTO 120HZ") == 0 &&
+              strcmp(MD_IT[IT_REVOHZ].vals[1], "60HZ (FORCE)") == 0,
+          "IT_REVOHZ[0..1] labels");
     static uint16_t cv[MS_W * MS_H * 4];
     static uint32_t col[MS_W * MS_H];
     static uint8_t alpha[MS_W * MS_H];
@@ -841,6 +871,71 @@ static void test_revo_cache(void)
     CHECK(revo_cache_scan_dir(dir, &cs) == 0 && cs.files == 0u && cs.warm == 0, "rescan after clear is cold/empty");
 }
 
+static void test_revo_vrr(void)
+{
+    CHECK(revo_vrr_boot_120hz_want(0, 0) == 1 &&
+              revo_vrr_boot_120hz_want(1, 0) == 0 &&
+              revo_vrr_boot_120hz_want(0, 1) == 0 &&
+              revo_vrr_boot_120hz_want(1, 1) == 0,
+          "revo_vrr_boot_120hz_want truth table");
+    CHECK(revo_vrr_bypass_native_pace(0, 0) == 0 &&
+              revo_vrr_bypass_native_pace(0, 1) == 0 &&
+              revo_vrr_bypass_native_pace(1, 0) == 1 &&
+              revo_vrr_bypass_native_pace(1, 1) == 0,
+          "revo_vrr_bypass_native_pace truth table");
+    CHECK(revo_vrr_flag_allowed("lfc-even") == 1 &&
+              revo_vrr_flag_allowed("lfc-off") == 1 &&
+              revo_vrr_flag_allowed("lfc-active") == 0 &&
+              revo_vrr_flag_allowed("../x") == 0 &&
+              revo_vrr_flag_allowed("other") == 0,
+          "revo_vrr_flag_allowed allowlist");
+
+    char tmpl[] = "/tmp/revofx-vrr-XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    CHECK(dir != NULL, "mkdtemp for VRR test");
+    if (!dir)
+        return;
+    char vdir[256], hroot[256], p[320];
+    snprintf(vdir, sizeof(vdir), "%s/vrr", dir);
+    snprintf(hroot, sizeof(hroot), "%s/hold", dir);
+
+    struct revo_vrr_status st = {};
+    CHECK(revo_vrr_probe(vdir, &st) == 0 && !st.dir_present && !st.lfc_active && !st.lfc_even && !st.lfc_off,
+          "VRR probe absent dir");
+    char sum[192];
+    CHECK(revo_vrr_format_summary(&st, 0u, 0.0, sum, sizeof(sum)) > 0 &&
+              strstr(sum, "LFC=ABSENT") && strstr(sum, "boot120=PENDING"),
+          "VRR summary absent/pending");
+
+    (void)mkdir(vdir, 0777);
+    CHECK(revo_vrr_probe(vdir, &st) == 0 && st.dir_present && !st.lfc_active, "VRR probe standby");
+    snprintf(p, sizeof(p), "%s/lfc-active", vdir);
+    (void)mkdir(p, 0777);
+    CHECK(revo_vrr_set_flag(vdir, "lfc-even", 1) == 0, "set lfc-even on");
+    CHECK(revo_vrr_set_flag(vdir, "lfc-active", 0) == -1, "refuse lfc-active mutation");
+    CHECK(revo_vrr_set_flag(vdir, "../escape", 1) == -1, "refuse path traversal");
+    CHECK(revo_vrr_probe(vdir, &st) == 0 && st.lfc_active && st.lfc_even && !st.lfc_off,
+          "VRR probe active+even");
+    CHECK(revo_vrr_format_summary(&st, 2u, 119.9, sum, sizeof(sum)) > 0 &&
+              strstr(sum, "LFC=ON(EVEN)") && strstr(sum, "boot120=APPLIED") && strstr(sum, "disp=119.9Hz"),
+          "VRR summary active+even+applied");
+    CHECK(revo_vrr_set_flag(vdir, "lfc-off", 1) == 0, "set lfc-off on");
+    CHECK(revo_vrr_probe(vdir, &st) == 0 && st.lfc_off, "VRR probe off");
+    CHECK(revo_vrr_set_flag(vdir, "lfc-off", 0) == 0 && revo_vrr_set_flag(vdir, "lfc-even", 0) == 0,
+          "clear lfc flags");
+
+    /* fghold.h measuring handshake: creates measuring, never creates generating */
+    struct stat sb;
+    CHECK(revo_vrr_measure_enter(hroot) == 1, "measure_enter creates measuring");
+    snprintf(p, sizeof(p), "%s/state/measuring", hroot);
+    CHECK(stat(p, &sb) == 0, "measuring dir exists");
+    snprintf(p, sizeof(p), "%s/state/generating", hroot);
+    CHECK(stat(p, &sb) != 0, "generating dir is never created");
+    revo_vrr_measure_leave(hroot);
+    snprintf(p, sizeof(p), "%s/state/measuring", hroot);
+    CHECK(stat(p, &sb) != 0, "measure_leave removes measuring");
+}
+
 int main(void)
 {
     test_revo_tables();
@@ -851,6 +946,7 @@ int main(void)
     test_revo_hitch();
     test_revo_guard();
     test_revo_cache();
+    test_revo_vrr();
     test_revo_web();
     test_revo_load_ui();
     test_revo_v2_helpers();

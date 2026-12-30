@@ -20,9 +20,9 @@
 
 enum
 {
-    REVO_HZ_60 = 0,      /* 60HZ (NO BLACK, default): keep 60 Hz HDMI (zero blackout, full RGB 4:4:4 HDR); 30fps gameplay, 60fps menus/map */
-    REVO_HZ_120 = 1,     /* 120HZ (HDMI, opt-in): switch TV to 120 Hz (~4 s blank); 30fps gameplay, 60-120fps menus/map */
-    REVO_HZ_FIXED30 = 2, /* 30 ALL: skip fps-full, pure stock 30fps everywhere (compatibility fallback) */
+    REVO_HZ_AUTO120 = 0, /* AUTO 120HZ (default): auto-enable 120Hz at boot if supported (zero mid-game blackout) */
+    REVO_HZ_60 = 1,      /* 60HZ (FORCE): keep 60Hz HDMI (HDMI 2.0 4K RGB 4:4:4 HDR fallback) */
+    REVO_HZ_FIXED30 = 2, /* 30 ALL: skip fps-full, stock 30fps everywhere */
 };
 
 struct revo_menu_fps

@@ -147,7 +147,7 @@ enum
     IT_LANG,      /* main, the last row: the menu's language, ENGLISH / CHINESE (/data/viceFx/ps5-fg-lang-zh, live; menu_lang.h) */
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     IT_REVO2K,    /* main (RevoFX V2.1): 2K-only VRAM boost (-384 MiB cut = 5852 MiB VRAM, drops 4K FSR4 chains; next launch) */
-    IT_REVOHZ,    /* main (RevoFX V2.1): Menu FPS / Hz - 60HZ (NO BLACK) / 120HZ (HDMI) / 30 ALL */
+    IT_REVOHZ,    /* main (RevoFX V2.4): Menu FPS / Hz - AUTO 120HZ / 60HZ (FORCE) / 30 ALL */
     IT_VIGNETTE,  /* visuals (RevoFX V2.1): independent Vignette toggle (OFF default / GAME, live) */
     IT_CA,        /* visuals (RevoFX V2.1): independent Chromatic aberration toggle (OFF default / GAME, live) */
     IT_GRAIN,     /* visuals (RevoFX V2.1): independent Film grain toggle (OFF default / GAME, live) */
@@ -489,8 +489,8 @@ static const md_item MD_IT[IT_COUNT] = {
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     {"▦", "2K-only VRAM boost", 2, {"OFF", "ON (+640M)"},
      "ON: drops 4K FSR4 pool (-384 MiB cut, 5852 MiB VRAM).\nLocks output to 1440P. Applies at the next launch."},
-    {"⚡", "Menu FPS / Hz", 3, {"60HZ (NO BLACK)", "120HZ (HDMI)", "30 ALL"},
-     "3D gameplay 30 fps; map & menus 60 fps (zero blackout).\n120HZ switches TV HDMI (~4 s blank). 30 ALL: next launch."},
+    {"⚡", "Menu FPS / Hz", 3, {"AUTO 120HZ", "60HZ (FORCE)", "30 ALL"},
+     "Auto-enables 120Hz at boot if supported (no mid-blank).\n30fps play; 60-120fps menus. 60HZ / 30 ALL: next launch."},
     {"◐", "Vignette", 2, {"OFF", "GAME"},
      "Screen corner darkening (dark edges).\nOFF by default for a cleaner image. Live."},
     {"◈", "Chromatic aberr.", 2, {"OFF", "GAME"},

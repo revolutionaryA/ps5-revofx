@@ -3867,12 +3867,28 @@
       "120HZ (HDMI)"
     ],
     [
+      "AUTO 120HZ",
+      "自动 120HZ"
+    ],
+    [
+      "60HZ (FORCE)",
+      "强制 60HZ"
+    ],
+    [
       "30 ALL",
       "全局 30 帧"
     ],
     [
       "3D gameplay 30 fps; map & menus 60 fps (zero blackout).\n120HZ switches TV HDMI (~4 s blank). 30 ALL: next launch.",
       "3D 画面锁定 30 帧，地图菜单 60 帧 (无黑屏)。\n120HZ 切换 HDMI (约黑屏 4 秒)；全局 30 帧重启生效。"
+    ],
+    [
+      "Auto-enables 120Hz at boot if supported (no mid-blank).\n30fps play; 60-120fps menus. 60HZ / 30 ALL: next launch.",
+      "启动自动检测并启用 120HZ (进游戏无黑屏切换)。\n画面 30 帧，菜单 60~120 帧；60HZ/全局 30 重启生效。"
+    ],
+    [
+      "Auto 120Hz at boot if supported; 30fps gameplay, 60-120fps menus.",
+      "启动自动启用 120HZ；画面 30 帧，菜单 60~120 帧。"
     ],
     [
       "ON (default): native 30fps motion blur preserved.\nApplies at the next launch.",

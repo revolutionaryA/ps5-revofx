@@ -60,7 +60,7 @@
  * page), so the log stops below it - 30 entries (the logs seen hold 1). native/one/ps5fg.c poll_alloc_log reads at most
  * REG_H2_MAX. */
 #define REG_H2_END 0xB00u
-#define REG_H2_MAX 30u
+#define REG_H2_MAX 29u
 /* hook2's fixed offset in the reghook blob (reghook.ld places it, build.sh checks it, m2inj arms cave + this).
  * 0xC80, not the original 0xC00: reg_entry grew past 0xC00 with clang 21 (3082 bytes); hook2 (677) still ends
  * before native/one's world-wait stub at cave + 0xF80. */
@@ -152,6 +152,13 @@ struct reg_shared {
     uint64_t attr0[8];
     uint64_t attr1[8];
     uint64_t first_attr_seen;
+    /* RevoFX V2.4: boot-time auto-120Hz output configuration (before first RegisterBuffers2) */
+    uint64_t fn_is_out_sup; /* sceVideoOutIsOutputSupported (libSceVideoOut.sprx) */
+    uint64_t fn_cfg_out;    /* sceVideoOutConfigureOutput (libSceVideoOut.sprx) */
+    uint64_t want_120hz;    /* 1 = probe & enable 120Hz at boot if display supports it */
+    uint64_t hz120_state;   /* 0=not run, 1=60Hz-only (sup<=0), 2=120Hz applied (cfg==0), 3=cfg failed */
+    int64_t hz120_sup;      /* raw rc of sceVideoOutIsOutputSupported(handle, 15, 0, 0, 0) */
+    int64_t hz120_rc;       /* raw rc of sceVideoOutConfigureOutput(handle, 15, 0, 0, 0) */
     struct h2_ent {
         uint64_t size, start, end, phys;
         int32_t type;

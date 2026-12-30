@@ -55,6 +55,10 @@ done
 echo "=== 2/5 extracting 01.003.001 tables + FSR4 neural weights/SPIR-V ==="
 python3 "$REPO/native/tools/extract_vicefx_assets.py" "$VICEFX_ELF" --spv-dir "$SPV_DIR"
 
+echo "=== 2b/5 building launch hook blob (reghook_blob.h) ==="
+LLVM_BIN="$(dirname "$(command -v llvm-nm)")"
+PS5_PAYLOAD_SDK="$TC/ps5-payload-sdk" LLVM_BIN="$LLVM_BIN" BLOB_ONLY=1 bash "$REPO/native/m2r/build.sh"
+
 echo "=== 3/5 building RevoFX FSR4-only in-game module (no frame generation) ==="
 (
   . "$TC/env.sh"

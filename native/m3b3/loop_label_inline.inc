@@ -32,9 +32,31 @@
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
 #include "revo_pace.h"
 #include "revo_hitch.h"
+#include "revo_vrr.h"
 static volatile bool g_revo_fixed30 = false; /* worker -> flip_hook: /data/viceFx/ps5-fg-revo-fixed30 */
+static volatile bool g_revo_vrr_lfc = false; /* worker -> flip_hook: /data/ps5-vrr-unlock/lfc-active */
 static volatile bool g_revo_in_menu_now = false; /* flip_hook -> antilag: true while in 60/120fps map/menus */
 static volatile uint64_t g_revo_menu_flips = 0;
+/* RevoFX V2.4: write one-line VRR/LFC + boot-120Hz status summary for WebUI (:6160). */
+static void revo_vrr_write_log(double hz)
+{
+    struct revo_vrr_status vst;
+    (void)revo_vrr_probe(REVO_VRR_DIR, &vst);
+    volatile struct reg_shared *reg = (volatile struct reg_shared *)REG_STRUCT_ADDR;
+    const uint64_t b120 = (reg && reg->magic == REG_MAGIC) ? reg->hz120_state : 0u;
+    char buf[256];
+    const size_t len = revo_vrr_format_summary(&vst, b120, hz, buf, sizeof(buf));
+    if (len == 0)
+        return;
+    static const char k_tmp[] = REVO_VRR_REVO_LOG ".tmp";
+    const int fd = open(k_tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0)
+    {
+        (void)!write(fd, buf, len);
+        close(fd);
+        (void)rename(k_tmp, REVO_VRR_REVO_LOG);
+    }
+}
 /* RevoFX V1.1.1: atomic progress fed by fsr4_f4.inc and drawn by menu.inc animated loading card */
 static volatile int g_revo_load_phase = 0; /* 0=INIT, 1=BUILDING, 2=READY, 3=FAILED */
 static volatile int g_revo_load_step = 0;
@@ -1062,9 +1084,32 @@ static uint64_t live_period(uint32_t gens, uint64_t vb)
 static void measure_refresh(int32_t handle)
 {
     int32_t rc = 0;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    struct revo_vrr_status vrr_st;
+    (void)revo_vrr_probe(REVO_VRR_DIR, &vrr_st);
+    int vrr_yielded = 0;
+    if (vrr_st.lfc_active)
+    {
+        vrr_yielded = revo_vrr_measure_enter(REVO_VRR_HOLD_ROOT);
+        if (vrr_yielded)
+            usleep(REVO_VRR_YIELD_US);
+    }
     const uint64_t vb = fit_vblank_checked(handle, &rc);
+    if (vrr_yielded)
+    {
+        revo_vrr_measure_leave(REVO_VRR_HOLD_ROOT);
+        flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
+             "vrr: lfcd yielded via measuring handshake -> clean refresh measurement\n");
+    }
+#else
+    const uint64_t vb = fit_vblank_checked(handle, &rc);
+#endif
     g_refresh_rc = rc;
     const double hz = vb ? (double)g_tsc_hz / (double)vb : 0.0;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    __atomic_store_n(&g_revo_vrr_lfc, vrr_st.lfc_active != 0, __ATOMIC_RELEASE);
+    revo_vrr_write_log(hz);
+#endif
     game_fps_read();
     uint32_t gens = 1;
     if (rc == 0 && hz > 20.0 && hz < 300.0)
@@ -1392,6 +1437,18 @@ static void poll_live_switches(void)
     /* the frame-rate lock at once, and the game's frame rate read again (a change retimes the limiter) */
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     __atomic_store_n(&g_revo_fixed30, sw_on("/data/viceFx/ps5-fg-revo-fixed30"), __ATOMIC_RELEASE);
+    {
+        const bool lfc = sw_on(REVO_VRR_LFC_ACTIVE);
+        if (lfc != __atomic_load_n(&g_revo_vrr_lfc, __ATOMIC_ACQUIRE))
+        {
+            __atomic_store_n(&g_revo_vrr_lfc, lfc, __ATOMIC_RELEASE);
+            const double cur_hz = g_vblank_ticks ? (double)g_tsc_hz / (double)g_vblank_ticks : 0.0;
+            flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
+                 "vrr: lfc-active -> %s (3D gameplay pacing: %s)\n",
+                 lfc ? "ON" : "OFF", lfc ? "TSC 33.33ms limiter" : "auto");
+            revo_vrr_write_log(cur_hz);
+        }
+    }
 #endif
     live_step();
     {
@@ -3719,6 +3776,11 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
                 s_was_revo_menu = revo_in_menu;
             }
             int why = np_why_not();
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+            const bool vrr_lfc = __atomic_load_n(&g_revo_vrr_lfc, __ATOMIC_ACQUIRE);
+            if (why == NPW_NATIVE && revo_vrr_bypass_native_pace(vrr_lfc ? 1 : 0, revo_in_menu ? 1 : 0))
+                why = NPW_SWITCH; /* VRR+LFC active in 3D gameplay: use exact 33.33 ms TSC pacer */
+#endif
             const int r = revo_in_menu ? 0 : np_rate(game_vblanks(g_vblank_ticks), g_vblank_ticks);
             if (why == NPW_NATIVE && r < 0)
                 why = NPW_RATE;

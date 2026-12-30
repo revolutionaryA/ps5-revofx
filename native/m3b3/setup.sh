@@ -361,6 +361,7 @@ cp "$M3/revo_rest.h" /tmp/revo_rest.h             # RevoFX V2.2: Rest-Mode suspe
 cp "$M3/revo_stab.h" /tmp/revo_stab.h             # RevoFX V2.2: unified native REVO-FX Settings tab (host-tested)
 cp "$M3/revo_stab.inc" /tmp/revo_stab.inc         # RevoFX V2.2: native REVO-FX tab thunks & bidirectional sync
 cp "$M3/revo_cache.h" /tmp/revo_cache.h           # RevoFX V2.3: BLAKE3 disk shader cache, warm arena & dbg-dump filter
+cp "$M3/revo_vrr.h" /tmp/revo_vrr.h               # RevoFX V2.4: ps5-freesync-vrr-unlock (vrr-on.elf) handshake & VRR pacing
 cp "$M3/fg_down.h" /tmp/fg_down.h         # option C: MOTION's size gate + pass 0's downsample math (tests/fg_down_test.cpp)
 cp "$M3/mvview.inc" /tmp/mvview.inc       # the motion-vector view (included only with G6_MVVIEW=1)
 cp "$M3/upscale_live.inc" /tmp/upscale_live.inc # the live render resolution (included by mvview.inc)

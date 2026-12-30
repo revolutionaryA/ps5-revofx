@@ -1906,7 +1906,7 @@ static int menu_mode_from_switches(void)
 static bool menu_hz_wanted(void)
 {
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    return g_ival[IT_REVOHZ] == REVO_HZ_120;
+    return g_ival[IT_REVOHZ] == REVO_HZ_AUTO120;
 #else
     const int m = g_ival[IT_MODE];
     return m == MODE_OTHER ? flag_on("patch-120hz") : m == MODE_40_120 || m == MODE_60_120;
@@ -2106,8 +2106,8 @@ static void menu_read_values(void)
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     g_ival[IT_REVO2K] = flag_on("revo-2k-only") ? 1 : 0; /* RevoFX: 2K-only VRAM boost (-384 MiB / 5852 MiB) */
     g_ival[IT_REVOHZ] = flag_on("revo-fixed30") ? REVO_HZ_FIXED30
-                        : flag_on("revo-120hz") ? REVO_HZ_120
-                                                : REVO_HZ_60;
+                        : flag_on("revo-60hz")  ? REVO_HZ_60
+                                                : REVO_HZ_AUTO120;
 #endif
 #endif
     g_out_pick = flag_on("output-4k") ? OUT_4K : OUT_1440;
@@ -2207,8 +2207,9 @@ static void menu_write_switches(void)
     menu_render_write();
     flag_set("lodbias-auto", g_ival[IT_LODBIAS] == 1);
     flag_set("revo-2k-only", g_ival[IT_REVO2K] == 1);
-    flag_set("revo-120hz", g_ival[IT_REVOHZ] == REVO_HZ_120);
+    flag_set("revo-60hz", g_ival[IT_REVOHZ] == REVO_HZ_60);
     flag_set("revo-fixed30", g_ival[IT_REVOHZ] == REVO_HZ_FIXED30);
+    flag_set("revo-120hz", false);
     for (int k = 0; k < g_mx_n; k++)
         if (g_mx[k].usable)
         {
@@ -2425,8 +2426,9 @@ static void menu_write_switches(void)
     flag_set("lodbias-auto", g_ival[IT_LODBIAS] == 1); /* live: lod_bias.inc */
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     flag_set("revo-2k-only", g_ival[IT_REVO2K] == 1); /* RevoFX: 2K-only VRAM boost (-384 MiB / 5852 MiB, next launch) */
-    flag_set("revo-120hz", g_ival[IT_REVOHZ] == REVO_HZ_120);
+    flag_set("revo-60hz", g_ival[IT_REVOHZ] == REVO_HZ_60);
     flag_set("revo-fixed30", g_ival[IT_REVOHZ] == REVO_HZ_FIXED30);
+    flag_set("revo-120hz", false);
 #endif
     if (g_ival[IT_OVLPOS] != OVLPOS_CORNER) /* live (menu_bar_kind, 5 s); the corner set by hand is left alone */
     {
@@ -2486,10 +2488,27 @@ static void menu_hz_bringup(int32_t handle)
 {
     g_hz_handle = handle;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    /* RevoFX V1.1.1: default 60HZ (NO BLACK) keeps GTA VI's launch 60 Hz HDMI signal (zero mid-game black screen,
-     * full 4K RGB 4:4:4 HDR, 30 fps gameplay + 60 fps map/menus). Only switch HDMI to 120 Hz if user opts into
-     * revo-120hz (causes ~4 s TV HDMI resync). */
-    const bool want = flag_on("revo-120hz") && !flag_on("revo-fixed30");
+    /* RevoFX V2.4: boot-time auto-120Hz runs inside reghook.c before the first RegisterBuffers2
+     * (zero mid-game HDMI blackout). Skip duplicate late ConfigureOutput + 1.5 s usleep when done. */
+    volatile struct reg_shared *reg = (volatile struct reg_shared *)REG_STRUCT_ADDR;
+    if (reg && reg->magic == REG_MAGIC && reg->hz120_state == 2u)
+    {
+        g_hz_offered = 1;
+        g_hz_applied = 1;
+        flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
+             "120 Hz output (bring-up): already configured at boot by reghook (zero mid-game blackout, skipping late switch)\n");
+        return;
+    }
+    if (reg && reg->magic == REG_MAGIC && reg->hz120_state == 1u)
+    {
+        g_hz_offered = 0;
+        g_hz_applied = 0;
+        flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
+             "120 Hz output (bring-up): boot probe confirmed 60 Hz display (sup=%#lx)\n",
+             (unsigned long)(uint64_t)reg->hz120_sup);
+        return;
+    }
+    const bool want = !flag_on("revo-60hz") && !flag_on("revo-fixed30");
 #else
     const bool want = flag_on("patch-120hz");
 #endif

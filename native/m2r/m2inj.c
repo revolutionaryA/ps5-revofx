@@ -15,6 +15,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
 
@@ -367,6 +368,9 @@ static int try_install(pid_t pid, uintptr_t *data_out) {
         g_why = "the game's memory functions cannot be found";
         return 0;
     }
+    const char *const vol[] = {"libSceVideoOut.sprx", "libSceVideoOut_sys.sprx"};
+    const uintptr_t f_vosup = lib_sym(pid, vol, 2, "sceVideoOutIsOutputSupported");
+    const uintptr_t f_vocfg = lib_sym(pid, vol, 2, "sceVideoOutConfigureOutput");
 
     static uint8_t blob[VA_CAVE_END - VA_CAVE];
     memcpy(blob, reghook_blob, reghook_blob_len);
@@ -394,6 +398,18 @@ static int try_install(pid_t pid, uintptr_t *data_out) {
     s.fn_mmap = fmm;
     s.fn_dms = fdms;
     s.fn_avail = fav;
+    s.fn_is_out_sup = f_vosup;
+    s.fn_cfg_out = f_vocfg;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    {
+        struct stat st;
+        const int force60 = (stat("/data/viceFx/ps5-fg-revo-60hz", &st) == 0);
+        const int fixed30 = (stat("/data/viceFx/ps5-fg-revo-fixed30", &st) == 0);
+        s.want_120hz = (!force60 && !fixed30) ? 1u : 0u;
+    }
+#else
+    s.want_120hz = 0u;
+#endif
     /* The 6.2 GiB startup allocation goes through a second direct-memory implementation (GOT slot
      * base+REG_VA_GOT2). Use the slot's live resolved value if it is resolved now. If it is still lazy (or
      * points into the eboot), leave fn_alloc2 = 0: the reghook re-reads the slot at registration and skips
@@ -782,6 +798,9 @@ int main(void) {
     out("combined registration: count %lu, rc %#lx (%ld)%s%s\n", (unsigned long)s.final_count,
         (unsigned long)(uint64_t)s.expand_rc, (long)s.expand_rc, s.fallback ? "  [fell back to the game's own call]" : "",
         s.mirror_rec ? "  [mirror_rec: our record copies the game's]" : "");
+    out("boot 120 Hz: want %lu state %lu (sup %#lx, cfg_rc %#lx)\n",
+        (unsigned long)s.want_120hz, (unsigned long)s.hz120_state,
+        (unsigned long)(uint64_t)s.hz120_sup, (unsigned long)(uint64_t)s.hz120_rc);
     if (s.expanded)
         out("SUCCESS: %lu buffers registered in one call; our %u are at indices %lu..%lu. We can flip them for generated "
             "frames.\n",

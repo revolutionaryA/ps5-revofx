@@ -504,8 +504,8 @@ _Static_assert(UP_OUR_PUB == VA_PUB && UP_OUR_PUB_LEN == sizeof(struct pub_view)
 /* user_patches.inc's table of our live data (rule R10: an XML entry whose code points at it is not usable) */
 _Static_assert(UP_OUR_REG == VA_REG_DATA && UP_OUR_ALLOC == VA_ALLOC_DATA, "user_patches.inc UP_OURS: our data moved");
 _Static_assert(UP_OUR_ALLOC_LEN == sizeof(struct alloc_shared), "user_patches.inc UP_OURS: alloc_shared changed size");
-_Static_assert(__builtin_offsetof(struct reg_shared, h2) + 30u * sizeof(struct h2_ent) <= UP_OUR_REG_LEN,
-               "user_patches.inc UP_OURS: reg_shared's fixed part and 30 log entries must fit below Gyro aim's words");
+_Static_assert(__builtin_offsetof(struct reg_shared, h2) + REG_H2_MAX * sizeof(struct h2_ent) <= UP_OUR_REG_LEN,
+               "user_patches.inc UP_OURS: reg_shared's fixed part and REG_H2_MAX log entries must fit below Gyro aim's words");
 _Static_assert(UP_OUR_PROBE == GPB_SLOT_PTR && GPB_SLOT_CNT + 8u <= UP_OUR_PROBE + 16u,
                "user_patches.inc UP_OURS: the settings probe's words moved");
 
