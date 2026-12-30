@@ -52,27 +52,50 @@ static int ss_file_on(const char *path) {
     return stat(path, &st) == 0;
 }
 
-/* what this launch wants (F4z3) */
+/* what this launch wants (F4z3 + RevoFX ultra-quality presets) */
 struct ss_want {
     int level;    /* 0..2 */
     int x;        /* SERIES X (level 0 only) */
+    int revo;     /* RevoFX realistic ultra preset: 0=off/game, 1=2K30 ULTRA, 2=4K30 MAX, 3=EXTREME */
     int page;     /* the Game graphics page's own choices */
     int full;     /* the full list: v3 (needs page) */
     int untested; /* its B rows (needs full) */
-    int allow;    /* writing allowed: a base PS5, or -pro */
+    int allow;    /* writing allowed: a base PS5, or -pro (always allowed in RevoFX) */
     int keyx;     /* the Series X preset key test (a base PS5, not with key-s) */
 };
 static int ss_wanted_ex(int model, struct ss_want *w) {
     w->level = gp_on("seriess-low") ? 2 : gp_on("seriess") ? 1 : 0;
     w->x = !w->level && gp_on("seriesx");
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* Default to stock PS5 graphics preset (w->revo = 0 = GAME) to guarantee rock-solid 30fps on PS5 Slim while
+     * replacing TAA with FSR4. Optional upward presets (2K30 ULTRA / 4K30 MAX / EXTREME) activate only when picked. */
+    if (!w->level && !w->x) {
+        if (gp_on("revo-extreme"))
+            w->revo = 3;
+        else if (gp_on("revo-4k30"))
+            w->revo = 2;
+        else if (gp_on("revo-2k30"))
+            w->revo = 1;
+        else
+            w->revo = 0; /* Default: GAME (stock PS5 settings, locked 30fps) */
+    } else {
+        w->revo = 0;
+    }
+    w->page = 1;
+    w->full = 1;
+    w->untested = 1;
+    w->allow = 1;
+#else
+    w->revo = 0;
     w->page = gp_on("gamegfx");
     w->full = w->page && gp_on("gamegfx-full");
     w->untested = w->full && ss_file_on(SS_UNTESTED_FILE);
     w->allow = model == GP_MODEL_BASE || gp_on("seriess-pro");
+#endif
     w->keyx = model == GP_MODEL_BASE && ss_file_on(SS_KEYX_FILE) && !ss_keytest_wanted();
     if (gp_on("seriess-off"))
         return 0;
-    return w->level || w->x || w->page || w->keyx;
+    return w->level || w->x || w->revo || w->page || w->keyx;
 }
 /* what this launch wants: 0 = nothing goes in; else 1, with the level (0..2), whether writing is allowed (a base PS5,
  * or -pro) and whether the page's own choices are read */
@@ -196,14 +219,16 @@ static void ss_up_check(struct ss_up *u, int wanted) {
     char line[160];
     if (ss_read_line(SS_UP_TRIPPED, line, sizeof(line))) {
         snprintf(u->why, sizeof(u->why), "%s", line[0] ? line : "tripped");
-        out("gfx-up: off (%s) - delete " SS_UP_TRIPPED " or pick SERIES X again\n", u->why);
+        out("gfx-up: off (%s) - delete " SS_UP_TRIPPED " or re-pick a preset\n", u->why);
         return;
     }
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     if (!ss_read_line(SS_UP_KBASE, line, sizeof(line)) || atoi(line) <= 0 || !strstr(line, gb_kbase_label())) {
         snprintf(u->why, sizeof(u->why), "no memory baseline yet");
         out("gfx-up: no memory baseline yet - play one launch without SERIES X / raise first\n");
         return;
     }
+#endif
     u->armed = ss_read_line(SS_UP_ARMED, line, sizeof(line)) ? atoi(line) : 0;
     if (u->armed >= 2) {
         u->trip_now = 1;
@@ -359,12 +384,20 @@ static void ss_apply(pid_t pid, uintptr_t base, int model) {
         out("game patches: " SS_NAME ": TEST preset key on (/data/viceFx/ps5-fg-test-preset-key-s): every row only notes the "
             "game's values at this launch\n");
     }
-    /* the fuse: SERIES X's set rows and the key swap (read only here; written at the fresh install) */
+    /* the fuse: SERIES X's set rows, RevoFX upward graphics boosts, and the key swap */
     struct ss_up up;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    ss_up_check(&up, (w.allow && (w.revo || w.page || w.x)) || w.keyx);
+    const unsigned revo_f = w.revo == 3 ? SS_F_REVO_EXTREME : w.revo == 2 ? SS_F_REVO_4K30 : w.revo == 1 ? SS_F_REVO_2K30 : 0u;
+    const unsigned flags = (w.full ? SS_F_FULL : 0u) | (w.untested ? SS_F_UNTESTED : 0u) |
+                           (up.ok ? (SS_F_UP_OK | SS_F_ALLOW_UP | revo_f) : 0u);
+#else
     ss_up_check(&up, (w.x && w.allow) || w.keyx);
     const unsigned flags = (w.full ? SS_F_FULL : 0u) | (w.untested ? SS_F_UNTESTED : 0u) | (up.ok ? SS_F_UP_OK : 0u);
+#endif
     int writes = ss_table_for(tab, v3, &w, flags, own, nown, &skip);
-    const char *why = ss_table_check_ex(tab, v3 ? SS3_NROWS : SS_NROWS, w.x, v3 ? flags : flags & SS_F_UP_OK);
+    const char *why = ss_table_check_ex(tab, v3 ? SS3_NROWS : SS_NROWS, w.x,
+                                        v3 ? flags : flags & (SS_F_UP_OK | SS_F_ALLOW_UP | SS_F_REVO_MASK));
     if (why) {
         out("game patches: " SS_NAME ": SKIPPED: the table did not pass its own check (%s) - a bug, nothing written\n",
             why);
@@ -585,6 +618,9 @@ static void ss_apply(pid_t pid, uintptr_t base, int model) {
         snprintf(what, sizeof(what), "level %d: %d settings", w.level, writes);
     else if (w.x)
         snprintf(what, sizeof(what), "SERIES X: %d settings", writes);
+    else if (w.revo)
+        snprintf(what, sizeof(what), "REVO %s: %d settings",
+                 w.revo == 3 ? "EXTREME" : w.revo == 2 ? "4K30 MAX" : "2K30 ULTRA", writes);
     else
         snprintf(what, sizeof(what), "no preset");
     if (v3)

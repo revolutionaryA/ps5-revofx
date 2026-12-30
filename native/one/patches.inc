@@ -24,6 +24,33 @@
 #include "game_patches.h"
 #include "gp_now.h" /* GP_NOW: the entries of the running build */
 
+#ifndef REVO_QUALITY_ONLY
+#define REVO_QUALITY_ONLY 1 /* RevoFX: pure native 30fps ultra-quality mode (no frame generation) */
+#endif
+
+#if REVO_QUALITY_ONLY
+/* RevoFX base PS5 GPU memory budgets: with frame generation stripped (-254 MiB FG pool, -64 MiB display buffers),
+ * default trims only 512 MiB (0x185c00000 -> 0x165c00000 = 5724 MiB, +512 MiB over ViceFX) for both 2K & 4K FSR4.
+ * Pure-2K mode (/data/viceFx/ps5-fg-revo-2k-only) drops 4K FSR4 chains (~140 MiB pool instead of ~286 MiB) and trims
+ * only 384 MiB (0x185c00000 -> 0x16dc00000 = 5852 MiB, +640 MiB over ViceFX) with ~117 MiB safety headroom.
+ * /data/viceFx/ps5-fg-patch-gpumem-1g restores the legacy -1024 MiB cut. */
+static const uint8_t GP_MEM_ORIG_6236[8] = {0x00, 0x00, 0xc0, 0x85, 0x01, 0x00, 0x00, 0x00};
+static const uint8_t GP_MEM_HALF_5724[8] = {0x00, 0x00, 0xc0, 0x65, 0x01, 0x00, 0x00, 0x00};
+static const uint8_t GP_MEM_2K_5852[8] = {0x00, 0x00, 0xc0, 0x6d, 0x01, 0x00, 0x00, 0x00};
+static int gp_use_half_gpumem(void) {
+    struct stat st;
+    return stat("/data/viceFx/ps5-fg-patch-gpumem-1g", &st) != 0;
+}
+static int gp_use_2k_gpumem(void) {
+    struct stat st;
+    return gp_use_half_gpumem() && stat("/data/viceFx/ps5-fg-revo-2k-only", &st) == 0;
+}
+static int gp_revo_fixed30(void) {
+    struct stat st;
+    return stat("/data/viceFx/ps5-fg-revo-fixed30", &st) == 0;
+}
+#endif
+
 #define GP_BASE 0x400000u /* the XML's addresses are the eboot's at its usual base */
 #define GP_STEP_SITE 0x0afab4a0u /* the game's 1/30 s frame step (data): every frame-rate patch rewrites it */
 
@@ -169,13 +196,16 @@ static int gp_fov100_wanted(void) {
             return 0;
     return 1;
 }
-/* built in since upstream's TEST 5X (Swordpdf/ps5-mvfg 4b66bf7 / 50e9470, ported in F4z): on unless
- * /data/viceFx/ps5-fg-patch-<id>-off. The blur smears what frame generation interpolates; the vignette and the dark edges
- * darken the screen's corners and edges, which frame generation warps with the world; depth of field and lens flares
- * cost GPU time on a base PS5 (a tester 12-09: Sword's build held 30 -> 60 there, F4x without these did not) */
+/* built in since upstream's TEST 5X: in RevoFX pure 30fps quality mode (REVO_QUALITY_ONLY=1), only vignette and dark
+ * screen edges are disabled by default (opt-out via /data/viceFx/ps5-fg-patch-novignette-off / -nodarkedges-off).
+ * Native motion blur, depth of field and lens flares stay ON by default for smooth, authentic 30fps presentation. */
 static int gp_is_builtin(const char *id) {
+#if REVO_QUALITY_ONLY
+    return strcmp(id, "novignette") == 0 || strcmp(id, "nodarkedges") == 0;
+#else
     return strcmp(id, "noblur") == 0 || strcmp(id, "novignette") == 0 || strcmp(id, "nodarkedges") == 0 ||
            strcmp(id, "nodof") == 0 || strcmp(id, "nolensflare") == 0;
+#endif
 }
 /* another tool's form of a built-in patch with the same effect, counted as in place and not written over: VI-Patch's
  * payload switches the vignette with one byte a site (jne -> jno, the same target; OF is clear after "test" and after
@@ -467,7 +497,10 @@ int one_patch_game(int pid) {
         gp_list_presets();
         loaded_for = pid;
     }
-    int want[GP_COUNT], n = 0, fps = 0, fov = 0;
+    int want[GP_COUNT], n = 0, fov = 0;
+#if !REVO_QUALITY_ONLY
+    int fps = 0;
+#endif
     int64_t dms_mib = 0;
     const int model = gp_model(&dms_mib);
     const int keep = gp_keep_pssr();
@@ -490,10 +523,12 @@ int one_patch_game(int pid) {
         if (want[i] && fov100 && !said)
             out("game patches: \"%s\" on for the lens's own view (/data/viceFx/ps5-fg-lens-view %d): the view as shipped until "
                 "the lens asks\n", GP_NOW[i].name, gp_lens_view());
+#if !REVO_QUALITY_ONLY
         if (want[i] && gp_is_fps(id) && fps++) {
             out("game patches: %s also switched on - only one frame-rate patch at a time, skipped\n", id);
             want[i] = 0;
         }
+#endif
         if (want[i] && gp_is_fov(id) && fov++) {
             out("game patches: %s also switched on - only one Field of view at a time, skipped\n", id);
             want[i] = 0;
@@ -509,17 +544,30 @@ int one_patch_game(int pid) {
         if (strcmp(id, "gpumem") == 0 && !want[i] && (model == GP_MODEL_BASE || (pssr_live && model == GP_MODEL_PRO))) {
             want[i] = 1;
             if (!said && model == GP_MODEL_BASE)
+#if REVO_QUALITY_ONLY
+                out("game patches: base PS5 (direct memory %lld MiB): \"%s\" switched on automatically (%s)\n",
+                    (long long)dms_mib, GP_NOW[i].name,
+                    gp_use_2k_gpumem()   ? "RevoFX 2K-only -384 MiB mode: 5852 MiB kept for GTA VI (+640 MiB over ViceFX)"
+                    : gp_use_half_gpumem() ? "RevoFX -512 MiB mode: 5724 MiB kept for GTA VI (+512 MiB over ViceFX)"
+                                           : "-1024 MiB compatibility mode (/data/viceFx/ps5-fg-patch-gpumem-1g)");
+#else
                 out("game patches: base PS5 (direct memory %lld MiB): \"%s\" switched on automatically - the game cannot "
                     "start with frame generation without it\n", (long long)dms_mib, GP_NOW[i].name);
+#endif
             else if (!said)
                 out("game patches: PSSR will be live on this Pro: \"%s\" switched on automatically - PSSR's memory and "
                     "frame generation's do not both fit otherwise\n", GP_NOW[i].name);
         }
-        /* this build's two own patches: on by default on a Pro where PSSR is live (see gp_keep_pssr) */
-        /* (2026-12-03: and the two that belong to PSSR at 35 % - its jitter length and its texture bias; they go with
-         * pssr-35: with /data/viceFx/ps5-fg-patch-pssr-35-off they stay off too, as the game's own size needs neither) */
+        /* this build's two own patches: on by default on a Pro where PSSR is live (disabled in REVO_QUALITY_ONLY to
+         * preserve full native Pro quality instead of downgrading to PS5 preset / 35% PSSR) */
         const int with35 = strcmp(id, "pssr-jitter") == 0 || strcmp(id, "pssr-lodbias") == 0;
         if (strcmp(id, "pssr-35") == 0 || strcmp(id, "ps5-preset") == 0 || with35) {
+#if REVO_QUALITY_ONLY
+            if (want[i] && !said)
+                out("game patches: \"%s\" skipped in RevoFX ultra-quality build (preserves native console preset)\n",
+                    GP_NOW[i].name);
+            want[i] = 0;
+#else
             const int off = gp_on(strcmp(id, "pssr-35") == 0 ? "pssr-35-off" : strcmp(id, "ps5-preset") == 0 ? "ps5-preset-off" :
                                   strcmp(id, "pssr-jitter") == 0 ? "pssr-jitter-off" : "pssr-lodbias-off") ||
                             (with35 && gp_on("pssr-35-off"));
@@ -534,6 +582,7 @@ int one_patch_game(int pid) {
                     out("game patches: \"%s\" on by default in this build (/data/viceFx/ps5-fg-patch-%s-off turns it off)\n",
                         GP_NOW[i].name, id);
             }
+#endif
         }
         /* the L3+R3 effect's image lifetimes (make_xml.py fx_lifetime): on where the render can go below the output -
          * the Pro's TAA mode, and a base PS5 (no PSSR; GAME TAA's render size is picked live, so at launch it is not
@@ -555,22 +604,52 @@ int one_patch_game(int pid) {
                     model != GP_MODEL_PRO ? "this is not a PS5 Pro" : "PSSR is still live");
             want[i] = 0;
         }
-        /* lighter shadows and volumetrics (LPZ Framegen's GFX_FIX; upstream #170 / 17acf86): GPU time back for frame
-         * generation on a base PS5 - on there by itself, unless /data/viceFx/ps5-fg-patch-lightgfx-off. A Pro, or a console
-         * not known, keeps the game's graphics unless /data/viceFx/ps5-fg-patch-lightgfx. The -off switch wins. While it is on,
-         * the Graphics tab's sun shadow and volumetrics rows change nothing (the renderer reads the constants) */
+        /* lighter shadows and volumetrics: in RevoFX pure 30fps ultra-quality builds this stays OFF by default on
+         * base PS5 (only enabled if the user explicitly creates /data/viceFx/ps5-fg-patch-lightgfx) so full shadows
+         * and volumetrics are preserved and controllable from Game Graphics. */
         if (strcmp(id, "lightgfx") == 0) {
             if (gp_on("lightgfx-off")) {
                 if (!said)
                     out("game patches: \"%s\" off (/data/viceFx/ps5-fg-patch-lightgfx-off)\n", GP_NOW[i].name);
                 want[i] = 0;
+#if !REVO_QUALITY_ONLY
             } else if (!want[i] && model == GP_MODEL_BASE) {
                 want[i] = 1;
                 if (!said)
                     out("game patches: base PS5: \"%s\" on by default - GPU time for frame generation "
                         "(/data/viceFx/ps5-fg-patch-lightgfx-off turns it off)\n", GP_NOW[i].name);
+#endif
             }
         }
+#if REVO_QUALITY_ONLY
+        /* RevoFX smart 30fps mode:
+         * - By default (unless /data/viceFx/ps5-fg-revo-fixed30), apply fps-full so GTA VI measures real delta time
+         *   and unlocks VideoOut flip rate to full refresh: Pause Menu / Map / Settings / Loading run at 60-120 fps,
+         *   while our module locks 3D gameplay strictly to 30.00 fps (zero speed-up, zero HDMI blackout).
+         * - Keep native combat & high-speed dynamic shadow/LOD scaling (qualitylock / lodlock stay optional).
+         * - Story Mode Weather Fix is skipped (fixed in GTA VI 01.003.001); Dynamic weather stays available. */
+        if (strcmp(id, "weather-story") == 0 && want[i]) {
+            if (!said)
+                out("game patches: RevoFX: skipping \"%s\" (fixed in 01.003.001; Dynamic weather remains available)\n",
+                    GP_NOW[i].name);
+            want[i] = 0;
+        }
+        if (gp_is_fps(id)) {
+            if (strcmp(id, "fps-full") == 0 && !gp_revo_fixed30()) {
+                want[i] = 1;
+                if (!said)
+                    out("game patches: RevoFX smart 30fps: \"%s\" on by default (60/120 fps menus & map, 3D gameplay "
+                        "locked at 30 fps; /data/viceFx/ps5-fg-revo-fixed30 restores stock 30 all)\n",
+                        GP_NOW[i].name);
+            } else {
+                if (want[i] && !said)
+                    out("game patches: RevoFX: skipping \"%s\" (%s)\n", GP_NOW[i].name,
+                        gp_revo_fixed30() ? "30 ALL fallback (/data/viceFx/ps5-fg-revo-fixed30)"
+                                          : "fps-full is used for smart 30fps");
+                want[i] = 0;
+            }
+        }
+#endif
         if (gp_is_builtin(id)) {
             char off[32];
             snprintf(off, sizeof(off), "%s-off", id);
@@ -623,6 +702,7 @@ int one_patch_game(int pid) {
      * player's own XML is switched on (every one writes the game's frame step at GP_STEP_SITE; since V0.9 TEST 7 such
      * entries run only with /data/viceFx/ps5-fg-allow-res-patches, user_patches.inc up_res_entry). The module keeps the
      * game at the rate it is timed for either way (loop_label_inline.inc, game_fps_read). */
+#if !REVO_QUALITY_ONLY
     if (!fps && gp_on("120hz") && !up_wants_site(GP_BASE + GB(GP_STEP_SITE - GP_BASE), 4))
         for (int i = 0; i < GP_COUNT; i++)
             if (strcmp(GP_NOW[i].id, "fps-40") == 0 && !want[i]) {
@@ -633,6 +713,7 @@ int one_patch_game(int pid) {
                         "automatically - as shipped the game is timed for 30 fps and runs fast at 40 (the menu's Frame "
                         "rate picks another)\n", GP_NOW[i].name);
             }
+#endif
     if (!said) {
         out("game patches: this console's direct memory %lld MiB -> %s\n", (long long)dms_mib,
             model == GP_MODEL_BASE ? "base PS5" : model == GP_MODEL_PRO ? "PS5 Pro" : "not known (nothing automatic)");
@@ -676,13 +757,27 @@ int one_patch_game(int pid) {
         if (!want[i])
             continue;
         const struct gp_patch *p = &GP_NOW[i];
+#if REVO_QUALITY_ONLY
+        const int mem_2k = strcmp(p->id, "gpumem") == 0 && gp_use_2k_gpumem();
+        const int half_mem = strcmp(p->id, "gpumem") == 0 && gp_use_half_gpumem();
+#else
+        const int mem_2k = 0;
+        const int half_mem = 0;
+#endif
         uint32_t orig = 0, already = 0;
         for (uint32_t l = 0; l < p->nlines; l++) {
             const struct gp_line *ln = &p->lines[l];
+            const uint8_t *want_bytes = ln->patch;
+#if REVO_QUALITY_ONLY
+            if (mem_2k && ln->len == 8 && memcmp(ln->orig, GP_MEM_ORIG_6236, 8) == 0)
+                want_bytes = GP_MEM_2K_5852;
+            else if (half_mem && ln->len == 8 && memcmp(ln->orig, GP_MEM_ORIG_6236, 8) == 0)
+                want_bytes = GP_MEM_HALF_5724;
+#endif
             if (rd((pid_t)pid, base + ln->addr - GP_BASE, cur, ln->len) != 0)
                 break;
             orig += memcmp(cur, ln->orig, ln->len) == 0;
-            already += memcmp(cur, ln->patch, ln->len) == 0 || gp_alt_in_place(ln, cur);
+            already += memcmp(cur, want_bytes, ln->len) == 0 || gp_alt_in_place(ln, cur);
         }
         const char *what;
         if (already == p->nlines)
@@ -699,12 +794,19 @@ int one_patch_game(int pid) {
             uint32_t nw = 0, failed = 0;
             for (uint32_t l = 0; l < p->nlines && !failed; l++) {
                 const struct gp_line *ln = &p->lines[l];
+                const uint8_t *want_bytes = ln->patch;
+#if REVO_QUALITY_ONLY
+                if (mem_2k && ln->len == 8 && memcmp(ln->orig, GP_MEM_ORIG_6236, 8) == 0)
+                    want_bytes = GP_MEM_2K_5852;
+                else if (half_mem && ln->len == 8 && memcmp(ln->orig, GP_MEM_ORIG_6236, 8) == 0)
+                    want_bytes = GP_MEM_HALF_5724;
+#endif
                 const uintptr_t at = base + ln->addr - GP_BASE;
                 if (rd((pid_t)pid, at, cur, ln->len) == 0 &&
-                    (memcmp(cur, ln->patch, ln->len) == 0 || gp_alt_in_place(ln, cur)))
+                    (memcmp(cur, want_bytes, ln->len) == 0 || gp_alt_in_place(ln, cur)))
                     continue; /* already these bytes (or another tool's form of them) */
                 wrote[nw++] = l;
-                if (up_write((pid_t)pid, at, ln->patch, ln->len) != 0)
+                if (up_write((pid_t)pid, at, want_bytes, ln->len) != 0)
                     failed = l + 1;
             }
             if (!failed) {

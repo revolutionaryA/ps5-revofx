@@ -75,6 +75,8 @@ static const struct fw_profile FW_PROFILES[] = {
      * game's 1440p: 29.96 + 29.8; MOTION (v0.9, GAME TAA 1080p): 30 + 30. Needs SF_POOL_BYTES=0 and the GPU memory
      * -1 GiB game patch (automatic since v0.5). */
     {0x12020000u, "12.02", 1, 0, 4, 12, 0},
+    /* Base PS5 Slim, 12.20 (RevoFX target firmware; same memory recipe as 12.02 / 11.40, fallback 0 always safe). */
+    {0x12200000u, "12.20", 1, 0, 4, 12, 0},
 };
 static const struct fw_profile FW_GENERIC = {0, "unknown", 0, 0, 4, 12, 0};
 

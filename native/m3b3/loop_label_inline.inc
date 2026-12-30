@@ -29,6 +29,12 @@
 
 #include <sys/stat.h>
 #include "native_pace.h"
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+#include "revo_pace.h"
+static volatile bool g_revo_fixed30 = false; /* worker -> flip_hook: /data/viceFx/ps5-fg-revo-fixed30 */
+static volatile bool g_revo_in_menu_now = false; /* flip_hook -> antilag: true while in 60/120fps map/menus */
+static volatile uint64_t g_revo_menu_flips = 0;
+#endif
 
 #define FLIP_RING 16
 struct label_slot
@@ -335,7 +341,11 @@ static void *hk_thread(void *arg)
                 if (__atomic_load_n(&g_sw[i].want, __ATOMIC_ACQUIRE) < 0) /* a write the menu asked for wins */
                     g_sw[i].on = on;
             }
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+            next = now + NS_TO_TSC(500000000ull);
+#else
             next = now + NS_TO_TSC(250000000ull);
+#endif
         }
         if (__atomic_exchange_n(&g_hk_counters, false, __ATOMIC_ACQ_REL))
             write_counters("running");
@@ -343,7 +353,11 @@ static void *hk_thread(void *arg)
         if (d > g_hk_max_ns)
             g_hk_max_ns = d;
         g_hk_rounds++;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        usleep(50000);
+#else
         usleep(20000);
+#endif
     }
     return nullptr;
 }
@@ -438,11 +452,12 @@ static int32_t flip_retry(int32_t handle, int32_t index, int32_t mode, int64_t a
 static uint32_t take_buffer(int32_t handle)
 {
 #if G6_FSR4_F4
-    /* F4v: never the buffer a screenshot has pinned (-1: none - the same step as without F4v) */
-    const uint32_t b = f4v_next_buf(&g_rr, __atomic_load_n(&g_f4v_pin, __ATOMIC_ACQUIRE), &g_f4v_skips);
+    /* F4v: never the buffer a screenshot has pinned (-1: none - supports 2-buffer RevoFX ring too) */
+    const uint32_t b = f4v_next_buf_n(&g_rr, g_our_count, __atomic_load_n(&g_f4v_pin, __ATOMIC_ACQUIRE), &g_f4v_skips);
 #else
-    const uint32_t b = g_rr;
-    g_rr = (g_rr + 1) & 3;
+    const uint32_t nbuf = g_our_count ? g_our_count : 4u;
+    const uint32_t b = g_rr % nbuf;
+    g_rr = (b + 1u) % nbuf;
 #endif
     for (int i = 0; i < 16; i++)
     {
@@ -845,6 +860,10 @@ static void game_fps_read(void)
         g_game_fps = 30, g_game_fps_why = "no frame-rate patch: the game steps its world per frame, timed for 30 fps";
     else if (g_game_step != GT_STEP_PATCHED)
         g_game_fps = 0, g_game_fps_why = "its frame step holds a value this build does not know - no cap of ours";
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    else
+        g_game_fps = 30, g_game_fps_why = "RevoFX smart 30fps: gameplay locked at 30 fps (delta-time), menus/map unlocked to 60/120 fps";
+#else
     else if (data_flag("/data/viceFx/ps5-fg-patch-fps-40"))
         g_game_fps = 40, g_game_fps_why = "40 LOCK: the game measures its frame time, kept at 40";
     else if (data_flag("/data/viceFx/ps5-fg-patch-120hz") && !data_flag("/data/viceFx/ps5-fg-patch-fps-unlock") &&
@@ -854,6 +873,7 @@ static void game_fps_read(void)
     else
         g_game_fps = 0, g_game_fps_why = "a frame-rate patch (UNLOCKED / FULL / the PS Patch System's): the game "
                                          "measures its frame time - any rate is its speed";
+#endif
 }
 /* how many vblanks one game frame needs (0 = no need): a 2 % margin keeps 40 fps at 119.88 Hz three vblanks */
 static uint64_t game_vblanks(uint64_t vb)
@@ -924,6 +944,11 @@ static bool g_step_ours = false;
 static uint64_t g_step_writes = 0, g_step_restores = 0;
 static void live_step(void)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX keeps the launch step intact (GT_STEP_PATCHED for smart 30fps gameplay / 60-120fps menus,
+     * or GT_STEP_STOCK in 30 ALL fallback mode) and never overwrites it from IT_MODE. */
+    return;
+#endif
     if (sw_on("/data/viceFx/ps5-fg-nolivestep"))
         return;
     const int m = g_ival[IT_MODE];
@@ -978,6 +1003,9 @@ static void measure_refresh(int32_t handle)
         if (sw_on("/data/viceFx/ps5-fg-x2"))
             gens = 1;
     }
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    gens = 0; /* RevoFX pure native 30fps ultra-quality: zero generated frames */
+#endif
     g_period_ticks = period_for(gens, g_vblank_ticks);
     g_gens = gens;
     g_gens_auto = gens;
@@ -1271,6 +1299,9 @@ static void poll_live_switches(void)
     }
 #endif
     /* the frame-rate lock at once, and the game's frame rate read again (a change retimes the limiter) */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    __atomic_store_n(&g_revo_fixed30, sw_on("/data/viceFx/ps5-fg-revo-fixed30"), __ATOMIC_RELEASE);
+#endif
     live_step();
     {
         const uint32_t fps_was = g_game_fps, step_was = g_game_step;
@@ -1454,6 +1485,10 @@ static void poll_live_switches(void)
              hold ? 2u : 1u, hold ? "s" : "", g_period_ticks ? (double)g_tsc_hz / (double)g_period_ticks : 0.0,
              f5h ? " - F5h: x4's fallback, not the Mode" : "");
     }
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    want = 0; /* RevoFX pure native 30fps ultra-quality: never enable frame generation */
+    hold = false;
+#endif
     if (want != g_gens)
     {
         const uint32_t was = g_gens;
@@ -1594,6 +1629,13 @@ static void label_counters_append(void)
 {
     inline_counters_append();
     antilag_counters_append();
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    flog("/data/viceFx/ps5-framegen-logs/ps5-lsfg-run.txt",
+         "revo_smart30: %s | menu_flips %llu | in_menu_now %d | mv_hooked %d | step 0x%08x\n",
+         __atomic_load_n(&g_revo_fixed30, __ATOMIC_RELAXED) ? "OFF (30 ALL)" : "ON (30fps gameplay / 60-120fps menus)",
+         (unsigned long long)g_revo_menu_flips, __atomic_load_n(&g_revo_in_menu_now, __ATOMIC_RELAXED) ? 1 : 0,
+         g_mv_orig != 0 ? 1 : 0, (unsigned)g_game_step);
+#endif
     {
         /* VideoOut's own count of flips it has shown (status word 0) and the TSC now: two samples give the shown rate,
          * which on a fixed-refresh output at its full rate is one new frame per vblank (fewer = repeated frames) */
@@ -1785,7 +1827,13 @@ static bool wait_label(uint32_t seq)
         if (spin < 2000)
             __asm__ volatile("pause");
         else
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+            /* Save PS5 Slim Zen 2 SmartShift power budget when Anti-Lag is off (5x fewer syscalls/s);
+             * keep 100 us granularity when Anti-Lag is ON for sub-ms GPU-done prediction. */
+            usleep(__atomic_load_n(&g_al_on, __ATOMIC_RELAXED) ? 100u : 500u);
+#else
             usleep(100);
+#endif
     }
 }
 
@@ -2806,6 +2854,20 @@ static void drain_presents(void)
         usleep(100);
 }
 
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+alignas(0x4000) static uint8_t g_present_stack[16]; /* RevoFX: present_thread never spawned (-512 KiB .bss, -10k wakeups/s) */
+static void start_present_thread(void)
+{
+    start_hk_thread();
+    g_present_thread_ok = false;
+    g_cmd_ring_ok = false;
+    g_copy_flag = (volatile uint64_t *)((volatile uint8_t *)g_label + 64);
+    g_chain_marker = (volatile uint32_t *)((volatile uint8_t *)g_label + 128);
+    flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
+         "RevoFX: skipped present_thread (-512 KiB stack, -10k wakeups/s), CMD_RING & ES_RING; copy flag %p\n",
+         (void *)g_copy_flag);
+}
+#else
 alignas(0x4000) static uint8_t g_present_stack[512u * 1024u];
 static void start_present_thread(void)
 {
@@ -2853,6 +2915,7 @@ static void start_present_thread(void)
     flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt", "inline: present thread setstack %d create %d; copy flag %p, chain marker %p\n",
          rc_set, rc_create, (void *)g_copy_flag, (void *)g_chain_marker);
 }
+#endif
 
 /* a frame shown straight from the game's buffer, after everything before it (the first frame after arming, gens 0) */
 static void direct_frame(const label_slot &f, uint64_t seq)
@@ -3497,6 +3560,21 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
             }
             prev_entry = now;
         }
+        /* RevoFX smart 30fps: detect Pause Menu / Map / Settings / Loading when 3D upscaler (g_mv_calls) pauses
+         * for >= 2 flips while delta-time patch (GT_STEP_PATCHED) is active -> unlock to 60/120 fps cleanly;
+         * re-lock to exact 30.00 fps immediately on the very first 3D gameplay frame. */
+        bool revo_in_menu = false;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        {
+            static revo_menu_fps s_revo_mf = {};
+            const bool smart_ok = (g_game_step == GT_STEP_PATCHED) && (g_mv_orig != 0) &&
+                                  !__atomic_load_n(&g_revo_fixed30, __ATOMIC_ACQUIRE);
+            revo_in_menu = revo_menu_fps_step(&s_revo_mf, smart_ok, __atomic_load_n(&g_mv_calls, __ATOMIC_ACQUIRE));
+            __atomic_store_n(&g_revo_in_menu_now, revo_in_menu, __ATOMIC_RELEASE);
+            if (revo_in_menu)
+                g_revo_menu_flips++;
+        }
+#endif
         /* I6: native pacing (native_pace.h), decided here, before the limiter a native frame skips. np_r = the flip
          * rate the worker gives the handle for this frame, -1: not native (paced by us, as F7c) */
         int np_r = -1;
@@ -3505,15 +3583,25 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
             static np_watch s_watch = {};
             static uint32_t s_pend_run = 0, s_kick_seen = 0, s_fast = 0;
             static uint64_t s_prev = 0, s_arms = 0;
-            static bool s_native = false;
+            static bool s_native = false, s_was_revo_menu = false;
             if (s_arms != g_arms) /* re-armed after a pause (which gave the game its rate back): start over */
             {
                 s_arms = g_arms;
                 s_gate = np_gate{};
                 s_native = false;
+                s_was_revo_menu = false;
+            }
+            if (revo_in_menu != s_was_revo_menu)
+            {
+                /* Clean transition between 60/120fps menu and 30fps gameplay: reset gate + watchdog so returning
+                 * to gameplay starts on the exact 30.00 fps TSC limiter on frame #1 and never trips NPW_FAST. */
+                s_gate = np_gate{};
+                np_watch_reset(&s_watch);
+                s_pend_run = 0;
+                s_was_revo_menu = revo_in_menu;
             }
             int why = np_why_not();
-            const int r = np_rate(game_vblanks(g_vblank_ticks), g_vblank_ticks);
+            const int r = revo_in_menu ? 0 : np_rate(game_vblanks(g_vblank_ticks), g_vblank_ticks);
             if (why == NPW_NATIVE && r < 0)
                 why = NPW_RATE;
             if (why == NPW_NATIVE && !g_off_prev_gpu)
@@ -3525,9 +3613,11 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
                 s_kick_seen = kick;
                 stop = NPW_RC;
             }
-            bool native = np_gate_step(&s_gate, why == NPW_NATIVE && stop == NPW_NATIVE, now,
-                                       (uint64_t)NP_ENTER_MS * (g_tsc_hz / 1000u));
-            if (native && s_native && g_game_fps != 0 && s_prev != 0 &&
+            bool native = revo_in_menu
+                              ? (why == NPW_NATIVE && stop == NPW_NATIVE)
+                              : np_gate_step(&s_gate, why == NPW_NATIVE && stop == NPW_NATIVE, now,
+                                             (uint64_t)NP_ENTER_MS * (g_tsc_hz / 1000u));
+            if (native && s_native && !revo_in_menu && g_game_fps != 0 && s_prev != 0 &&
                 np_watch_fast(&s_watch, now - s_prev, live_period(0, g_vblank_ticks)))
                 stop = NPW_FAST; /* the game runs faster than its frame: the rate is not on the handle */
             if (native && stop == NPW_NATIVE)
@@ -3573,8 +3663,8 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
             g_np_why = native ? NPW_NATIVE : stop != NPW_NATIVE ? stop : why != NPW_NATIVE ? why : NPW_WAIT;
             g_np_rate_now = np_r;
         }
-        if (np_r >= 0)
-            g_last_flip_tsc = now; /* native: VideoOut paces the flips; Anti-Lag's pad thread still reads this */
+        if (np_r >= 0 || revo_in_menu)
+            g_last_flip_tsc = now; /* native or RevoFX 60/120fps menu/map: skip 30fps TSC wait */
         else if (g_last_flip_tsc != 0)
         {
             const uint64_t due = g_last_flip_tsc + g_period_ticks;
@@ -3929,7 +4019,11 @@ static void *frame_worker(void *arg)
         {
             if (!want)
                 fg_pause(fg_off_reason());
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+            usleep(1000); /* 4x fewer idle wakeups on 30fps (f4_tick stays 2 blocks = 66 ms ahead) */
+#else
             usleep(250);
+#endif
             continue;
         }
         drain_presents(); /* paused or stopped: everything queued reaches the screen */

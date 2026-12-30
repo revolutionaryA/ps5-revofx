@@ -31,15 +31,30 @@ static void lk_read_locks(lk_vals &v)
     v.llock = flag_on("patch-lodlock") ? 1 : 0;
 }
 
+static void lk_save(const lk_vals &v); /* forward declaration for first-launch default seeding */
+
 /* menu_install: the thunk's file for the payload, the values from look.txt and the switches, the first table, and
  * the page's rows before the pad hook */
 static void lk_load(void)
 {
-    const bool thunk_ok = lk_publish_thunk();
-    g_lk_sw_launch = flag_on(LK_SW);
     lk_vals v = lk_defaults();
     char buf[256]; /* VPVT F4: the longest line is LK_LINE_MAX (was 160) */
-    const ssize_t n = menu_read_file(LK_TXT_FILE, buf, sizeof(buf));
+    ssize_t n = menu_read_file(LK_TXT_FILE, buf, sizeof(buf));
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX clean-image defaults on first launch (when look.txt does not exist yet): disable Film Grain,
+     * Chromatic Aberration / Lens Distortion, and Timecycle Vignette while keeping all colors/exposure/bloom stock.
+     * Written before lk_publish_thunk() so look_install() sees /data/viceFx/ps5-fg-look on the very first launch. */
+    if (n < 0)
+    {
+        v.ggrain = 0;
+        v.glens = 0;
+        v.gvig = 0;
+        lk_save(v);
+        n = menu_read_file(LK_TXT_FILE, buf, sizeof(buf));
+    }
+#endif
+    const bool thunk_ok = lk_publish_thunk();
+    g_lk_sw_launch = flag_on(LK_SW);
     const int fields = n > 0 ? lk_parse(buf, v) : 0;
     lk_read_locks(v);
     /* WMENU3 4.1: an older line ("profile=3 sat=120 ...") is written again in the new form, once, by lk_poll */

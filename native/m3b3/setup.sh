@@ -82,6 +82,13 @@ fi
 # 2c2. G6_FSR4_FG=1 (F4i, only with G6_FSR4_F4=1): MOTION frame generation beside FSR4 - the LSFG backend as a plain
 #      image store (the frame ring + two output images, no shaders, no chain), every allocation from one exact pool
 #      (patch_lsfg_store.py; fsr4/fsr4_f4.inc f4fg_build)
+# RevoFX pure native 30fps ultra-quality build (default 1): forces FSR4-only with all frame generation stripped
+REVO_QUALITY_ONLY=${REVO_QUALITY_ONLY:-1}
+if [ "$REVO_QUALITY_ONLY" = 1 ]; then
+  G6_FSR4_FG=0
+  G6_FSR4_LSFG=0
+  G6_FSR3=0
+fi
 G6_FSR4_FG=${G6_FSR4_FG:-0}
 if [ "$G6_FSR4_FG" = 1 ]; then
   if [ "${G6_FSR4_F4:-0}" != 1 ] || [ "$G6_MVFG" != 1 ]; then
@@ -118,6 +125,7 @@ cp -r "$M3/vkloader" /tmp/vkloader
 
 # 4. the module bring-up + allocator override + emutls replacement + version script
 cp "$M3/lsfg_test.cpp" /tmp/lsfg_test.cpp
+cp "$M3/lsfg_stub.cpp" /tmp/lsfg_stub.cpp
 cp "$M3/heap.cpp" /tmp/heap.cpp
 cp "$M3/heap_pool.h" /tmp/heap_pool.h                 # issue #12: a Pro's pool slice for the heap (lsfg_test.cpp)
 cp "$M3/emutls_simple.cpp" /tmp/emutls_simple.cpp
@@ -151,6 +159,7 @@ echo "#define G6_FSR4_F2 ${G6_FSR4_F2:-0}" >> /tmp/g6_build_config.h
 echo "#define G6_FSR4_F4 ${G6_FSR4_F4:-0}" >> /tmp/g6_build_config.h
 echo "#define G6_FSR4_FG $G6_FSR4_FG" >> /tmp/g6_build_config.h  # F4i: MOTION x2 beside FSR4 (above)
 echo "#define G6_FSR4_LSFG $G6_FSR4_LSFG" >> /tmp/g6_build_config.h  # F4t: LSFG beside FSR4 (above)
+echo "#define REVO_QUALITY_ONLY $REVO_QUALITY_ONLY" >> /tmp/g6_build_config.h  # RevoFX pure 30fps ultra-quality mode
 if [ "${G6_FSR4_F4:-0}" = 1 ]; then
   if [ "${G6_FSR4_F1:-0}" = 1 ] || [ "$G6_MVVIEW" != 1 ] || [ "$G6_MVFG" != 1 ]; then
     echo "setup.sh: G6_FSR4_F4=1 is the full module (G6_MVFG=1, the inline loop), without G6_FSR4_F1" >&2
@@ -325,6 +334,7 @@ fi
 cp "$M3/padhook.inc" /tmp/padhook.inc     # remote camera control for unattended testing (final-1160)
 cp "$M3/antilag.inc" /tmp/antilag.inc     # Anti-Lag 2 / Reflex-style pre-input pacer (/data/viceFx/ps5-fg-antilag)
 cp "$M3/native_pace.h" /tmp/native_pace.h # I6: native pacing's pure pieces (the inline loop; tests/native_pace_test.cpp)
+cp "$M3/revo_pace.h" /tmp/revo_pace.h     # RevoFX: smart 30fps gameplay / 60-120fps menu & map state machine (host-tested)
 cp "$M3/fg_down.h" /tmp/fg_down.h         # option C: MOTION's size gate + pass 0's downsample math (tests/fg_down_test.cpp)
 cp "$M3/$mvfg_hdr" /tmp/mvfg_spv.h       # its passes (gen_mvfg_spv_h.sh from mvfg.comp; F4i: the 1920x1080 ring's)
 # F6g: the copy into P in its own pipeline (fg_copy.comp -> fg_copy_spv.h, mvfg.inc f4q_copy_build): refused stale, as
@@ -339,6 +349,7 @@ cp "$M3/fg_copy_spv.h" /tmp/fg_copy_spv.h
 cp "$M3/mvview.inc" /tmp/mvview.inc       # the motion-vector view (included only with G6_MVVIEW=1)
 cp "$M3/upscale_live.inc" /tmp/upscale_live.inc # the live render resolution (included by mvview.inc)
 cp "$M3/volres.h" /tmp/volres.h           # ... issue #16's rule: Unclamped below a 1440p render (tests/volres_test.cpp)
+cp "$M3/lod_bias_math.h" /tmp/lod_bias_math.h # RevoFX: pure IEEE-754 FSR4 LOD bias math (host-tested)
 cp "$M3/lod_bias.inc" /tmp/lod_bias.inc # the texture LOD bias (included by mvview.inc)
 cp "$M3/dcbprobe.inc" /tmp/dcbprobe.inc   # one-shot frame command-buffer dump (/data/viceFx/ps5-fg-dcbdump; inline loop)
 cp "$M3/thunt.inc" /tmp/thunt.inc         # probe 12: the game's memory searched for descriptor words (dcbprobe.inc)

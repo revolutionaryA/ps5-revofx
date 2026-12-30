@@ -111,7 +111,11 @@ static void antilag_on_pad_pre(int32_t handle, bool menu_open)
     const uint64_t now = tsc();
     g_al_last_sleep_us = 0;
 
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    if (!g_loop_ready || g_stopped || menu_open || __atomic_load_n(&g_revo_in_menu_now, __ATOMIC_ACQUIRE))
+#else
     if (!g_loop_ready || g_stopped || menu_open)
+#endif
     {
         __atomic_store_n(&g_al_last_enter_tsc, now, __ATOMIC_RELEASE);
         return;

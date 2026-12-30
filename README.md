@@ -1,3 +1,75 @@
+# RevoFX for GTA VI (PS5 / PS5 Slim — Max-Fidelity 2K@30fps & 4K@30fps)
+
+[![Build RevoFX PS5 ELF](https://github.com/revolutionaryA/ps5-revofx/actions/workflows/build-revofx.yml/badge.svg)](https://github.com/revolutionaryA/ps5-revofx/actions/workflows/build-revofx.yml)
+[![Host Checks](https://github.com/revolutionaryA/ps5-revofx/actions/workflows/host-checks.yml/badge.svg)](https://github.com/revolutionaryA/ps5-revofx/actions/workflows/host-checks.yml)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-965aff?style=flat-square)](LICENSE)
+
+> **RevoFX** is a dedicated **maximum-fidelity native 30 fps** fork of [ViceFX 1.1.2](https://github.com/windystrife/ps5-vicefx) (built on [ps5-mvfg](https://github.com/Swordpdf/ps5-mvfg), GPL-3.0-or-later), tuned specifically for **PS5 / PS5 Slim** (including **FW 12.20**) and **GTA VI 01.003.001** (also compatible with `01.002.001`).
+>
+> Instead of spending GPU budget and VRAM on frame generation, **RevoFX strips all frame-generation pipelines** (`MOTION`, `FSR3`, `LSFG`, `dxbc2spv`) and pours **100% of the 33.3 ms frame budget and recovered VRAM** into pure realistic graphics fidelity at **2K@30fps (1440p)** and **4K@30fps (2160p)**.
+
+## What RevoFX Changes Over ViceFX 1.1.2
+
+| Area | ViceFX 1.1.2 (FG-focused) | **RevoFX (Pure 30fps FSR4 Edition)** |
+|---|---|---|
+| **Frame Generation** | MOTION / FSR3 x2–x4 / LSFG | **Completely stripped** (13 unused `lsfg-vk` units replaced by `lsfg_stub.cpp`, zero FG pools/shaders, zero `Lossless.dll` / `dxbc2spv`) |
+| **Base PS5 / Slim VRAM** | `-1024 MiB` (`5212 MiB` GPU block) + 4 display buffers | **`+512 MiB` recovered by default** (`-512 MiB` → **`5724 MiB`**) or **`+640 MiB` in `2K-only VRAM boost`** (`-384 MiB` → **`5852 MiB`**, ~140 MiB 2K FSR4 pool), plus 2 display buffers & freed compiler arena (`+128 MiB` direct memory saved) |
+| **Default Engine Graphics** | Base PS5 auto-enables `lightgfx` (weaker shadows/volumetrics) | **Stock PS5 preset (`GAME`) by default** — zero `lightgfx` downgrade, keeps native combat & high-speed driving dynamic scaling (`qualitylock`/`lodlock` OFF by default) for **rock-solid 30 fps** |
+| **Default Post-Processing** | Strips motion blur, DOF, lens flare, vignette | **Clean realistic look**: **Vignette / Dark Edges, Chromatic Aberration, and Film Grain OFF by default**; **Native Motion Blur ON** (smooth 30 fps), DOF & Lens Flare preserved; **Dynamic Weather kept** (Story Mode Weather Fix removed) |
+| **Upscaling (Core Focus)** | Mixed FG + film defaults | **Replaces GTA VI's native TAA with FSR4**: defaults to **FSR 4.1.2** (`Native AA` at 1440p30; `FSR4-SOLIZ` / `FSR 4.1.2` at 4K30) + **`Game TAA under FSR4 = SKIP`** (NOPs native TAA dispatches on GPU) + **Precision FSR4 Texture LOD Bias** (`mode 2`: `clamp(log2(rw/ow) - 0.15, -1.50, 0.0)`, sharp textures without distant shimmer) |
+| **99-Row Graphics Engine** | Lower-only (`GAME` / `SERIES S` / `SERIES X`) | **Optional upward unlocking** (`GAME` default, plus optional `2K30 ULTRA` / `4K30 MAX` / `EXTREME` and individual sliders like `AF 16x`) with **2-crash auto safety fuse** |
+| **Firmware Support** | 13.00 / 11.60 + generic | Adds explicit **FW 12.20** profile + generic fallback |
+| **Frame Pacing & Menus** | Locked 30 fps everywhere (or unlocked FG) | **Smart 30 fps Gameplay + 60–120 fps Menus/Map + Anti-Lag**: auto-applies delta-time `fps-full` + auto-detects **120 Hz TV/monitor** at launch (zero HDMI blackouts). **3D gameplay stays locked at exact 30.00 fps** (with optional **`Anti-Lag` `-11 to -20 ms`** input lag reduction), while **Map, Settings, Pause & Loading unlock to 60–120 fps** instantaneously (`Menu FPS / Hz`: `AUTO 120HZ` / `60HZ (RGB)` / `30 ALL`) |
+| **PS5 Slim Efficiency & Safety** | Multi-thread FG polling + hard OOM fail | **Zero-waste runtime**: skips dead `present_thread` (`-512 KiB` `.bss`, `-10,000` wakeups/s), 22 unused Vulkan command buffers, `mvfg_init`/`post_rcas_defer`, and 18 dead FG switch writes; throttles idle background threads (`4–5×` fewer CPU syscalls to preserve PS5 Slim SmartShift GPU power); **Prism5-inspired graceful OOM fallback** (4K pool failure automatically steps down to ~140 MiB 2K pool instead of disabling FSR4) |
+| **In-Game Menu (`L1+R1+Touchpad`)** | 10-row FG-centric menu | Streamlined **8-row quality menu** (`Preset`, `Upscaling`, `Game Graphics`, `Sharpness`, `Menu FPS / Hz`, `Tuning`, `Game patches`, `Language`) with full Simplified Chinese (`zh-Hans`) localization |
+
+## Built-in Presets (In-Game Menu → `Preset`, All Keep Stock PS5 Graphics for Locked 30fps)
+
+1. **`2K30 FSR4.1.2`** *(Default — recommended for PS5 Slim 1440p)*
+   - **Render / Output**: `1440p` Native → `1440p` via **FSR 4.1.2 (Native AA)** + **`SKIP TAA`**, RCAS `OFF`, Motion Blur `ON`.
+   - **Graphics**: Stock PS5 preset (`GAME`) — replaces blurry TAA with sharp FSR 4.1.2 Native AA while staying rock-solid at 30 fps.
+2. **`4K30 1260P MAX`** *(Recommended 4K TV sweet spot — full FSR 4.1.2 at locked 30 fps)*
+   - **Render / Output**: **`2240×1260` (`BALANCED`, zero MV corruption) → `4K (2160p)`** via full **FSR 4.1.2** (`f4_var_tab[19]`) + **`SKIP TAA`**, RCAS `OFF`, Motion Blur `ON`, Stock PS5 graphics (`GAME`). Switches to 4K immediately; 1260p launch render locks in cleanly on next launch.
+3. **`4K30 SOLIZ`** *(Live 1440p → 4K without restarting)*
+   - **Render / Output**: `1440p` → **`4K (2160p)`** via **FSR4-SOLIZ** (~4.6 ms) + **`SKIP TAA`**, RCAS `LOW`, Motion Blur `ON`, Stock PS5 graphics (`GAME`).
+4. **Optional Engine Overclock Presets** *(In `Game Graphics → Graphics preset` — OFF by default)*
+   - `2K30 ULTRA`, `4K30 MAX`, `EXTREME`, or individual sliders (`AF 16x`, shadows, textures, etc.) if you want to experiment beyond stock PS5 settings (protected by the 2-launch early-exit safety fuse).
+
+## Getting `ps5-revofx.elf` (Automated GitHub Actions Build)
+
+You do **not** need a local PS5 SDK or Linux toolchain on Windows:
+
+1. Push to `main` or open the **Actions** tab → **Build RevoFX PS5 ELF** → **Run workflow**.
+2. GitHub Actions automatically:
+   - runs all host checks (`gen_seriess.py --check` + `revofx_test.cpp` under ASan/UBSan),
+   - downloads the official GPL-3.0 `ps5-vicefx-1.1.2.elf` (SHA-256 verified) and extracts the `01.003.001` offset tables and FSR4 weights locally during build (never committed to Git),
+   - compiles all `.comp` shaders with `glslangValidator` + `spirv-val`,
+   - builds the FG-free FSR4 module (`vk.bin`), verifies module size via `region_check.py`, and links `ps5-revofx.elf`.
+3. Download **`ps5-revofx-elf`** from the workflow run's **Artifacts** and send `ps5-revofx.elf` to your PS5 on port `9021` (once per jailbreak).
+
+### Local Linux / WSL Build
+
+```bash
+git clone --depth 1 https://github.com/Swordpdf/PS5SX2.git toolchain/PS5SX2
+bash toolchain/setup.sh
+bash toolchain/build-revofx.sh
+# Output: dist/ps5-revofx.elf (resident auto-launcher) & dist/ps5-revofx-oneshot.elf
+```
+
+### Troubleshooting / Escape Hatches (on PS5 `/data/viceFx/`)
+
+- **`ps5-fg-revo-60hz` / `ps5-fg-revo-fixed30`** *(also in Main → `Menu FPS / Hz`)*: Switch between `AUTO 120HZ` (default: 120 Hz auto-detect, 30 fps gameplay + 60–120 fps map/menus), `60HZ (RGB)` (keeps 60 Hz full 4K RGB 4:4:4 HDR, 30 fps gameplay + 60 fps map/menus), or `30 ALL` (skips `fps-full`, pure stock 30 fps everywhere).
+- **`ps5-fg-revo-2k-only`** *(also in `Upscaling → 2K-only VRAM boost`)*: Drops 4K FSR4 chains (~140 MiB pool instead of ~286 MiB) and trims only `-384 MiB` (**`5852 MiB` VRAM** for GTA VI, `+640 MiB` over ViceFX). Locks output to `1440P` until disabled and restarted.
+- **`ps5-fg-patch-gpumem-1g`**: Fall back from RevoFX `-512 MiB` (`5724 MiB`) to ViceFX `-1024 MiB` (`5212 MiB`) if any scene hits direct-memory pressure.
+- **`ps5-fg-lodbias-game`**: Fall back from RevoFX precision FSR4 texture LOD bias (`mode 2`, `log2(rw/ow) - 0.15`) to GTA VI's legacy `mode 1` (`log2(rw/ow) - 1.0`).
+- **`ps5-fg-patch-novignette-off` / `ps5-fg-patch-nodarkedges-off`**: Restore the game's default vignette or dark screen edges if desired (Film Grain & Chromatic Aberration can also be toggled live in `Tuning → Original game`).
+- **Safety fuse**: If you manually enable an optional higher graphics preset (`2K30 ULTRA` / `4K30 MAX` / `EXTREME`) and two consecutive launches exit within 120 seconds in-world, `ps5-fg-gfx-up-tripped.txt` automatically falls back to stock PS5 settings on the next launch.
+
+---
+
+<details>
+<summary><b>Original Upstream README (ViceFX 1.1.2 by windystrife / ps5-mvfg by Swordpdf)</b></summary>
+
 <p align="right"><b>English</b> · <a href="README.vi.md">Tiếng Việt</a> · <a href="docs/guide/user-guide.pdf">PDF guide</a></p>
 
 <p align="center">
@@ -909,3 +981,5 @@ The FSR4 networks are trained and tested on windystrife's own machines and conso
 (github.com/modpapi/scripthook-vi), CC BY 4.0. Changed: reduced to the natives this mod calls. Native call forms and
 game-mode check after ScriptHook VI (modpapi, GPL-3.0-or-later). Script tick point on PS5 after Chiev VI / ScriptHook VI
 PS5 (GPL-3.0-or-later).
+
+</details>

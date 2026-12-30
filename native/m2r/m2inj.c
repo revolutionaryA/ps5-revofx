@@ -50,6 +50,8 @@ static const struct fw_profile *g_fw; /* picked in main() */
 static unsigned g_nbuf(void) {
 #ifdef NBUF
     return NBUF;
+#elif defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    return 2; /* RevoFX pure 30fps native quality: 2 buffers suffice for menu/stats overlay (+64 MiB freed) */
 #else
     return g_fw ? g_fw->nbuf : 4;
 #endif

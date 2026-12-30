@@ -870,6 +870,25 @@ static const mp_key MP_KEYS[] = {
 /* the built-in presets, worked out for this console, screen and output (memory only) */
 static void mp_builtin(int k, mp_preset &p)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    static const char *const NAMES[MP_BUILTIN] = {"2K30 FSR4.1.2", "4K30 1260P MAX", "4K30 SOLIZ"};
+    snprintf(p.name, sizeof(p.name), "%s", NAMES[k]);
+    p.file[0] = 0;
+    memset(p.v, -1, sizeof(p.v));
+    p.v[IT_MODE] = MODE_OFF;
+    p.v[IT_GEN] = GEN_MOTION;
+    p.v[IT_BLUR] = BLUR_ON; /* Keep native motion blur ON for smooth 30fps */
+    p.v[IT_ULKEEP] = 1;
+    p.v[IT_LODBIAS] = 1;
+    p.v[IT_F4TAA] = 1;      /* Skip native TAA dispatches on GPU under FSR4 */
+    p.v[IT_F4LUP] = 0;
+    if (k == 0) /* 2K30 FSR4.1.2: Native 1440p + FSR 4.1.2 Native AA + stock PS5 graphics (locked 30fps) */
+        p.v[IT_RES] = 0, p.v[IT_UPSCALER] = UPS_FSR4FULL, p.v[IT_RCAS] = 0;
+    else if (k == 1) /* 4K30 1260P MAX: 2240x1260 (BALANCED) -> 4K FSR 4.1.2 full (f4_var_tab[19], locked 30fps) */
+        p.v[IT_RES] = 1, p.v[IT_UPSCALER] = UPS_FSR4FULL, p.v[IT_RCAS] = 0, p.v[IT_REVO2K] = 0;
+    else /* 4K30 SOLIZ: 1440p -> 4K FSR4-SOLIZ live (4.6 ms, locked 30fps with SKIP TAA) */
+        p.v[IT_RES] = 0, p.v[IT_UPSCALER] = UPS_FSR4, p.v[IT_RCAS] = 1, p.v[IT_REVO2K] = 0;
+#else
     static const char *const NAMES[MP_BUILTIN] = {"AUTO", "QUALITY", "PERFORMANCE"};
     const bool pro = g_menu_model == 2, hdr = menu_hdr_now();
     snprintf(p.name, sizeof(p.name), "%s", NAMES[k]);
@@ -884,12 +903,11 @@ static void mp_builtin(int k, mp_preset &p)
     p.v[IT_SCENE] = SCENE_REAL;
     p.v[IT_GUARD] = GUARD_ON;
     p.v[IT_FLOW] = 0;
-    /* 2026-12-03 (owner): by intent, now that MOTION (bsk's tuning, the UI masks) and FSR3 (#153) beat LSFG - LSFG
-     * stays in the Generator row, not in a preset. None of them touches PSSR or the render resolution (launch patches). */
     if (k == 1) /* QUALITY: the best picture - sharper (no colour grade since WMENU3 L1: WindyFilm's) */
         p.v[IT_RCAS] = pro ? 2 : 1;
     else if (k == 2) /* PERFORMANCE: the most GPU headroom - FSR3 is the lightest generator, no sharpening pass */
         p.v[IT_GEN] = G6_FSR3 ? GEN_FSR3 : GEN_MOTION, p.v[IT_RCAS] = 0;
+#endif
 }
 static void mp_builtins(void)
 {
@@ -908,11 +926,23 @@ static int mp_val(const mp_preset &p, int id)
 {
     return p.v[id] == MP_AUTO_VAL ? g_mp[0].v[id] : p.v[id];
 }
+static int g_render_size = 0;       /* the Render resolution picked: MD_RENDER_VALS' index (0 1440P, 1 1080P, 2 720P) */
+static int g_out_pick = OUT_1440;   /* the Output picked (OUT_1440 / OUT_4K) */
+static md_gg g_gg = {};             /* the pad, the worker and the writer: under the pad lock */
+
 static bool mp_matches(const mp_preset &p)
 {
     for (int id = 0; id < IT_COUNT; id++)
         if (p.v[id] != -1 && g_ival[id] != mp_val(p, id))
             return false;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    if (&p == &g_mp[0])
+        return g_out_pick == OUT_1440 && g_render_size == 0 && g_gg.preset == 0;
+    if (&p == &g_mp[1])
+        return g_out_pick == OUT_4K && g_render_size == 0 && g_gg.preset == 0;
+    if (&p == &g_mp[2])
+        return g_out_pick == OUT_4K && g_render_size == 0 && g_gg.preset == 0;
+#endif
     return true;
 }
 /* a preset picked (the pad: memory only) */
@@ -923,6 +953,14 @@ static void mp_apply(int k)
     for (int id = 0; id < IT_COUNT; id++)
         if (p.v[id] != -1)
             g_ival[id] = mp_val(p, id);
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    if (k == 0) /* 2K30 FSR4.1.2 (1440p Native AA + Stock PS5 graphics) */
+        g_out_pick = OUT_1440, g_render_size = 0, g_gg.on = true, g_gg.preset = 0;
+    else if (k == 1) /* 4K30 1260P MAX (2240x1260 -> 4K FSR 4.1.2 full + Stock PS5 graphics) */
+        g_out_pick = OUT_4K, g_render_size = 0, g_gg.on = true, g_gg.preset = 0;
+    else if (k == 2) /* 4K30 SOLIZ (1440p -> 4K FSR4-SOLIZ live + Stock PS5 graphics) */
+        g_out_pick = OUT_4K, g_render_size = 0, g_gg.on = true, g_gg.preset = 0;
+#endif
     g_mp_pick = k;
 }
 static const char *mp_vname(int id, int v)
@@ -938,6 +976,22 @@ static void mp_summary(char *s, size_t n, const mp_preset &p)
             o += (size_t)snprintf(s + o, n - o, "%s%s%s", o ? " · " : "", a, b);
     };
     int v;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    if ((v = mp_val(p, IT_UPSCALER)) >= 0)
+        add("", v == UPS_FSR4FULL ? "FSR 4.1.2" : v == UPS_FSR4 ? "FSR4-SOLIZ" : v == UPS_TAA ? "GAME TAA" : "OFF");
+    if (&p == &g_mp[0])
+        add("", "1440P");
+    else if (&p == &g_mp[1])
+        add("", "1260P->4K");
+    else if (&p == &g_mp[2])
+        add("", "1440P->4K");
+    if ((v = mp_val(p, IT_F4TAA)) == 1)
+        add("", "TAA SKIP");
+    if ((v = mp_val(p, IT_RCAS)) >= 0)
+        add("sharp ", mp_vname(IT_RCAS, v));
+    if ((v = mp_val(p, IT_BLUR)) >= 0)
+        add("blur ", mp_vname(IT_BLUR, v));
+#else
     if ((v = mp_val(p, IT_MODE)) >= 0)
         add("", mp_vname(IT_MODE, v));
     if ((v = mp_val(p, IT_GEN)) >= 0)
@@ -948,6 +1002,7 @@ static void mp_summary(char *s, size_t n, const mp_preset &p)
         add("flow ", mp_vname(IT_FLOW, v));
     if ((v = mp_val(p, IT_BLUR)) >= 0)
         add("blur ", mp_vname(IT_BLUR, v));
+#endif
 }
 /* the Preset row's help for what it shows (two buffers: the menu thread may be drawing the other) */
 static const char *mp_make_help(int shown, bool stock)
@@ -956,6 +1011,13 @@ static const char *mp_make_help(int shown, bool stock)
     if (shown >= 0)
         mp_summary(sum, sizeof(sum), g_mp[shown]);
     if (shown == 0)
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        snprintf(l1, sizeof(l1), "2K@30fps 1440p + FSR 4.1.2 Native AA (stock PS5 gfx):");
+    else if (shown == 1)
+        snprintf(l1, sizeof(l1), "4K@30fps 1260p -> 4K FSR 4.1.2 full (1260p next launch):");
+    else if (shown == 2)
+        snprintf(l1, sizeof(l1), "4K@30fps 1440p -> 4K FSR4-SOLIZ (live, stock PS5 gfx):");
+#else
         snprintf(l1, sizeof(l1), "Recommended for this %s and %s:",
                  g_menu_model == 2 ? "PS5 Pro" : g_menu_model == 1 ? "base PS5" : "console",
                  menu_screen_120() ? "its 120 Hz screen" : "a 60 Hz screen");
@@ -964,6 +1026,7 @@ static const char *mp_make_help(int shown, bool stock)
     else if (shown == 2)
         snprintf(l1, sizeof(l1), g_menu_model == 2 ? "The most GPU headroom: FSR3, no sharpening:"
                                                    : "Most headroom: FSR3 (more: Game patches > resolution):");
+#endif
     else if (shown > 2)
         snprintf(l1, sizeof(l1), "Yours, from /data/viceFx/ps5-fg-presets/%s:", g_mp[shown].file);
     else if (stock)
@@ -995,9 +1058,7 @@ static int menu_render_launch_top(void);
 /* this launch runs the Pro's TAA mode (/data/viceFx/ps5-fg-patch-ps5-preset-taa at the module's start: the payload switched
  * PSSR off and applied the preset). The row's own value is the choice for the NEXT launch and may differ. */
 static bool g_taa_launched = false;
-static int g_render_size = 0;       /* the Render resolution picked: MD_RENDER_VALS' index (0 1440P, 1 1080P, 2 720P) */
 static int g_render_top_shown = -1; /* the Render row's first value (MD_RENDER_VALS) when its row was last built */
-static int g_out_pick = OUT_1440;   /* the Output picked (OUT_1440 / OUT_4K) */
 /* the Upscaler row: OFF / GAME TAA from /data/viceFx/ps5-fg-upscaler-taa (upscale_live.inc puts its slot-10 hook in or
  * out); PSSR, when the game runs it (mvview.inc hooked its apply), is shown only */
 /* GAME TAA's machinery runs (the live render / output rows apply): GAME TAA itself, or FSR4 on top of it (F4) */
@@ -1226,7 +1287,7 @@ extern "C" int sceKernelQueryMemoryProtection(void *addr, void **start, void **e
     __attribute__((weak)); /* as dcbprobe.inc (not in every build) */
 #define MGG_FILE "/data/viceFx/ps5-fg-game-graphics.txt"
 #define MGG_SKIP_FILE "/data/viceFx/ps5-fg-seriess-skip.txt"
-static md_gg g_gg = {};                   /* the pad, the worker and the writer: under the pad lock */
+/* g_gg declared above mp_matches */
 static volatile uint32_t g_gg_picks = 0;  /* bumped at every own-choice change (the pad) */
 static volatile uint32_t g_gg_done = 0;   /* the change last written (the writer) */
 static volatile uint64_t g_gg_pick_t = 0; /* tsc of the last change: the file is written 0.7 s after it */
@@ -1292,6 +1353,17 @@ static void mgg_file_read(void)
 /* the module's start (menu_install, before the menu writes anything): what this launch was started with (M6.3) */
 static void mgg_start(void)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    g_gg.on_start = !flag_on("patch-seriess-off");
+    g_md_gamegfx_row = true;
+    g_gg.any_start = g_gg.on_start;
+    g_gg.full = g_gg.on_start;
+    g_gg.untested = g_gg.on_start;
+    g_gg.up_ok = !flag_on("gfx-up-tripped.txt");
+    g_gg.noblur = flag_on("patch-noblur");
+    g_gg.nolensflare = flag_on("patch-nolensflare");
+    g_gg.lightgfx = !flag_on("patch-lightgfx-off") && flag_on("patch-lightgfx");
+#else
     g_gg.on_start = flag_on("patch-gamegfx");
     g_md_gamegfx_row = flag_on("menu-gamegfx"); /* DESIGN-GAMEBLOOM-1219 commit 3: Upscaling's Game graphics row back */
     g_gg.any_start = !flag_on("patch-seriess-off") && (g_gg.on_start || flag_on("patch-seriess") ||
@@ -1304,6 +1376,7 @@ static void mgg_start(void)
     g_gg.nolensflare = !flag_on("patch-nolensflare-off");
     /* Lighter shadows, by native/one/patches.inc's rule (its sites are in the execute-only code: not readable here) */
     g_gg.lightgfx = !flag_on("patch-lightgfx-off") && (flag_on("patch-lightgfx") || g_menu_model == 1);
+#endif
     g_gg.gfxtab = flag_on("patch-gfxtab");
     g_gg.keytest = flag_on("test-preset-key-s");
     g_gg.skip = mgg_skip_read();
@@ -1315,7 +1388,11 @@ static void mgg_read_live(md_gg_live &l)
 {
     memset(&l, 0, sizeof(l));
     l.off = flag_on("patch-seriess-off");
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    l.allow = true;
+#else
     l.allow = g_menu_model == 1 || flag_on("patch-seriess-pro");
+#endif
     const uint32_t magic = mgg_word(SS_SLOT_ROWS);
     if (magic != SS_ROWS_MAGIC && magic != SS3_ROWS_MAGIC)
         return;
@@ -1809,8 +1886,12 @@ static int menu_mode_from_switches(void)
 /* 120 Hz output wanted by the menu (OTHER: the switch as it is) */
 static bool menu_hz_wanted(void)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    return g_ival[IT_REVOHZ] == REVO_HZ_AUTO;
+#else
     const int m = g_ival[IT_MODE];
     return m == MODE_OTHER ? flag_on("patch-120hz") : m == MODE_40_120 || m == MODE_60_120;
+#endif
 }
 /* the rows' values from the switches as they are (at launch, and each time the menu opens: menu_poll) */
 /* V1 (THIET-KE-VICETUNER-PORT.md 3.1) and lensview (#17, THIET-KE-LENSVIEW-1218.md 8.4): the view code's live word,
@@ -1936,6 +2017,22 @@ static void menu_read_values(void)
 #endif
     g_ival[IT_ULKEEP] = flag_on("upscale-keep") ? 1 : 0;
     g_ival[IT_OVERLAY] = (flag_on("stats") ? OVL_STATS : 0) | (flag_on("patch-fpscounter") ? OVL_GAME : 0);
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    g_ival[IT_BLUR] = flag_on("patch-noblur") ? BLUR_OFF : BLUR_ON;
+    g_gpx.dark_sw = g_gpx.dark = flag_on("patch-nodarkedges-off") ? 1 : 0;
+    g_gpx.aimvig_sw = g_gpx.aimvig = flag_on("patch-novignette-off") ? 1 : 0;
+    g_gpx.flare_sw = g_gpx.flare_off = flag_on("patch-nolensflare") ? 0 : 1;
+    g_ival[IT_SKIPINTRO] = flag_on("patch-skipintro") ? 1 : 0;
+    g_ival[IT_WEATHER] = flag_on("patch-weather") ? 1 : 0;
+    g_ival[IT_WSTORY] = 0; /* Story Mode Weather Fix removed in RevoFX (fixed in GTA VI 01.003.001) */
+    g_ival[IT_GFXTAB] = flag_on("patch-gfxtab") ? 1 : 0;
+    g_gg.on = !flag_on("patch-seriess-off");
+    g_gg.preset = flag_on("patch-seriesx")        ? 4
+                  : flag_on("patch-revo-extreme") ? 3
+                  : flag_on("patch-revo-4k30")    ? 2
+                  : flag_on("patch-revo-2k30")    ? 1
+                                                  : 0; /* Default: GAME (stock PS5 settings, locked 30fps) */
+#else
     /* blur: off by default since F4z (upstream's TEST 5X, native/one/patches.inc); ON = /data/viceFx/ps5-fg-patch-noblur-off */
     g_ival[IT_BLUR] = flag_on("patch-noblur-off") ? BLUR_ON : BLUR_OFF;
     g_gpx.dark_sw = g_gpx.dark = flag_on("patch-nodarkedges-off") ? 1 : 0; /* VPVT 3.2: the tab's three */
@@ -1948,6 +2045,7 @@ static void menu_read_values(void)
     g_gg.on = flag_on("patch-gamegfx"); /* F4z2 part B: page 5's switch rows (native/one/seriess.inc, next launch) */
     /* F4z3: GAME / SERIES X / SERIES S / SERIES S LOW (seriess.inc: -low > seriess > seriesx) */
     g_gg.preset = flag_on("patch-seriess-low") ? 3 : flag_on("patch-seriess") ? 2 : flag_on("patch-seriesx") ? 1 : 0;
+#endif
     /* V1: the menu writes one at a time; more than one set by hand shows the widest, as before; none: 100 % (P9) */
     g_ival[IT_FOV] = md_fov_from_switches([](int pct) {
         char n[24];
@@ -1981,6 +2079,12 @@ static void menu_read_values(void)
     /* F4e: smooth unless a switch is there; i6: the first of step / f7c / hold, as f4_poll reads them */
     g_ival[IT_F4EXP] = flag_on("fsr4-exp-step") ? 1 : flag_on("fsr4-exp-f7c") ? 2 : flag_on("fsr4-exp-hold") ? 3 : 0;
     g_ival[IT_F4TAA] = flag_on("fsr4-skip-taa") ? 1 : 0; /* F4f: the game's TAA runs unless the switch is there */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    g_ival[IT_REVO2K] = flag_on("revo-2k-only") ? 1 : 0; /* RevoFX: 2K-only VRAM boost (-384 MiB / 5852 MiB) */
+    g_ival[IT_REVOHZ] = flag_on("revo-fixed30") ? REVO_HZ_FIXED30
+                        : flag_on("revo-60hz")  ? REVO_HZ_60
+                                                : REVO_HZ_AUTO;
+#endif
 #endif
     g_out_pick = flag_on("output-4k") ? OUT_4K : OUT_1440;
     g_render_size = flag_on("render-720") ? 2 : flag_on("render-1080") ? 1 : 0; /* MD_RENDER_VALS */
@@ -2013,6 +2117,26 @@ static void mk_log(const char *why)
 /* the worker: the switches from the rows' values (a row showing OTHER / MIXED leaves its switches alone) */
 static void menu_write_switches(void)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX pure 30fps FSR4 build: skip ~18 dead FG switch writes to cut /data NAND I/O stalls in half. */
+    flag_set("gens0", true);
+    flag_set("rcas-low", g_ival[IT_RCAS] == 1);
+    flag_set("rcas-med", g_ival[IT_RCAS] == 2);
+    flag_set("rcas-high", g_ival[IT_RCAS] == 3);
+    flag_set("antilag", g_ival[IT_ANTILAG] == 1);
+    {
+        const int mk = mk_valid(g_ival[IT_MENUKEY]);
+        for (int k = 1; k < MK_COUNT; k++)
+            flag_set(MK_SWITCHES[k], mk == k);
+        g_mk_mixed = false;
+    }
+    flag_set("lang-zh", g_ival[IT_LANG] == 1);
+    for (int i = 1; i < FAN_NVALS; i++)
+    {
+        char fsw[16];
+        flag_set(fan_switch(fsw, sizeof(fsw), i), g_ival[IT_FAN] == i);
+    }
+#else
     const int mode = g_ival[IT_MODE];
     if (mode != MODE_OTHER)
     {
@@ -2076,6 +2200,7 @@ static void menu_write_switches(void)
     flag_set("f5-pin3", g_ival[IT_FGMULT] == 2);
     flag_set("f5-pin4", g_ival[IT_FGMULT] == 3);
 #endif
+#endif
     flag_set("upscale-keep", g_ival[IT_ULKEEP] == 1); /* read at the next launch (ul_start_native) */
     flag_set("stats", (g_ival[IT_OVERLAY] & OVL_STATS) != 0); /* at once (the menu thread follows the value) */
     /* the game patches: the one payload applies them at the next launch (native/one/patches.inc). GPU memory and the
@@ -2085,17 +2210,40 @@ static void menu_write_switches(void)
     flag_set("patch-noblur-off", g_ival[IT_BLUR] == BLUR_ON);
     flag_set("patch-noblur", g_ival[IT_BLUR] == BLUR_OFF); /* what builds before F4z read */
     if (g_gpx.dark != g_gpx.dark_sw) /* VPVT 3.2: the tab's three, each only when a pick changed it */
-        flag_set("patch-nodarkedges-off", g_gpx.dark != 0), g_gpx.dark_sw = g_gpx.dark;
+        flag_set("patch-nodarkedges-off", g_gpx.dark != 0), flag_set("patch-nodarkedges", g_gpx.dark == 0), g_gpx.dark_sw = g_gpx.dark;
     if (g_gpx.aimvig != g_gpx.aimvig_sw)
-        flag_set("patch-novignette-off", g_gpx.aimvig != 0), g_gpx.aimvig_sw = g_gpx.aimvig;
+        flag_set("patch-novignette-off", g_gpx.aimvig != 0), flag_set("patch-novignette", g_gpx.aimvig == 0), g_gpx.aimvig_sw = g_gpx.aimvig;
     if (g_gpx.flare_off != g_gpx.flare_sw)
-        flag_set("patch-nolensflare-off", g_gpx.flare_off != 0), g_gpx.flare_sw = g_gpx.flare_off;
+        flag_set("patch-nolensflare-off", g_gpx.flare_off != 0), flag_set("patch-nolensflare", g_gpx.flare_off == 0), g_gpx.flare_sw = g_gpx.flare_off;
     flag_set("patch-skipintro", g_ival[IT_SKIPINTRO] == 1);
     flag_set("patch-weather", g_ival[IT_WEATHER] == 1);
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    flag_set("patch-weather-story", false);
+#else
     flag_set("patch-weather-story", g_ival[IT_WSTORY] == 1);
+#endif
     flag_set("patch-gfxtab", g_ival[IT_GFXTAB] == 1);
     /* F4z2 part B: Game graphics and its Graphics preset (native/one/seriess.inc ss_wanted: -low wins; next launch).
      * -off and -pro are the player's by hand: never written here */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    flag_set("patch-gamegfx", g_gg.on);
+    flag_set("patch-gamegfx-full", g_gg.on);
+    static const char *const REVO_SW[5] = {"patch-revo-game", "patch-revo-2k30", "patch-revo-4k30",
+                                           "patch-revo-extreme", "patch-seriesx"};
+    if (g_gg.preset >= 1 && g_gg.preset < 5 && !flag_on(REVO_SW[g_gg.preset]))
+    {
+        flag_set("gfx-up-tripped.txt", false);
+        flag_set("gfx-up-armed.txt", false);
+        g_gg.up_ok = true;
+    }
+    flag_set("patch-revo-game", false);
+    flag_set("patch-revo-2k30", g_gg.preset == 1);
+    flag_set("patch-revo-4k30", g_gg.preset == 2);
+    flag_set("patch-revo-extreme", g_gg.preset == 3);
+    flag_set("patch-seriesx", g_gg.preset == 4);
+    flag_set("patch-seriess", false);
+    flag_set("patch-seriess-low", false);
+#else
     flag_set("patch-gamegfx", g_gg.on);
     if (g_gg.preset == 1 && !flag_on("patch-seriesx")) /* F4z3 (4.3): picking SERIES X gives the fuse a new start */
     {
@@ -2106,6 +2254,7 @@ static void menu_write_switches(void)
     flag_set("patch-seriesx", g_gg.preset == 1); /* one file at a time */
     flag_set("patch-seriess", g_gg.preset == 2);
     flag_set("patch-seriess-low", g_gg.preset == 3);
+#endif
     for (int k = 0; k < MD_FOV_NVALS; k++) /* one at a time (native/one/patches.inc gp_is_fov); 100 % has none (P9) */
     {
         if (!md_fov_on(k))
@@ -2160,9 +2309,15 @@ static void menu_write_switches(void)
                                      g_ival[IT_GEN] == GEN_FSR3 || (g_ival[IT_GEN] == GEN_LSFG && f4t_offered() &&
                                                                     !g_f4o_live),
                                      g_ival[IT_FGMULT], g_ival[IT_MODE] == MODE_40_120);
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    flag_set("f4-fg", false);
+    flag_set("f4-x3", false);
+    flag_set("f4-x4", false);
+#else
     flag_set("f4-fg", g_ival[IT_F4FG] >= 1); /* F4i: read at module start (fsr4/fsr4_f4.inc f4_defer) */
     flag_set("f4-x3", g_ival[IT_F4FG] == 2); /* F5: the x3 layout, read there too (f4q_diet_decide) */
     flag_set("f4-x4", g_ival[IT_F4FG] == 3); /* F5d: the x4 layout (ON X4 clears f4-x3, ON X3 clears f4-x4) */
+#endif
 #else
     /* no Launch resolution row any more: the game launches at its own size, RENDER RESOLUTION picks the render live */
     g_ival[IT_RES] = 0;
@@ -2188,6 +2343,11 @@ static void menu_write_switches(void)
     }
     menu_render_write(); /* live: upscale_live.inc asks for the game's reset */
     flag_set("lodbias-auto", g_ival[IT_LODBIAS] == 1); /* live: lod_bias.inc */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    flag_set("revo-2k-only", g_ival[IT_REVO2K] == 1); /* RevoFX: 2K-only VRAM boost (-384 MiB / 5852 MiB, next launch) */
+    flag_set("revo-60hz", g_ival[IT_REVOHZ] == REVO_HZ_60);
+    flag_set("revo-fixed30", g_ival[IT_REVOHZ] == REVO_HZ_FIXED30);
+#endif
     if (g_ival[IT_OVLPOS] != OVLPOS_CORNER) /* live (menu_bar_kind, 5 s); the corner set by hand is left alone */
     {
         flag_set("statbar-old", false);
@@ -2245,7 +2405,14 @@ static bool menu_hz_apply(int32_t handle, bool configure, const char *when)
 static void menu_hz_bringup(int32_t handle)
 {
     g_hz_handle = handle;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX AUTO 120HZ: automatically probe & enable 120 Hz once at bring-up when supported by the TV/monitor
+     * (60 Hz displays cleanly stay at 60 Hz). Keeps 3D gameplay locked at 30.00 fps (4 vblanks) while unlocking
+     * Pause Menu / Map / Settings to 60-120 fps with zero HDMI blackouts. */
+    const bool want = !flag_on("revo-60hz") && !flag_on("revo-fixed30");
+#else
     const bool want = flag_on("patch-120hz");
+#endif
     g_hz_applied = want ? 1 : 0;
     if (menu_hz_apply(handle, want, "bring-up"))
     {

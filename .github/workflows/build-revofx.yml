@@ -1,0 +1,62 @@
+name: Build RevoFX PS5 ELF
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-revofx:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM 18, Vulkan shader compiler, and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-18 lld-18 llvm-18 glslang-tools spirv-tools zlib1g-dev curl unzip python3
+
+      - name: Run RevoFX host verification (ASan + UBSan)
+        run: |
+          python3 native/tools/gen_seriess.py --check
+          CXX=clang++-18 bash native/one/tests/run_revofx_test.sh
+
+      - name: Clone PS5SX2 toolchain helper (prospero-clang18, linker scripts, Vulkan headers)
+        run: |
+          git clone --depth 1 https://github.com/Swordpdf/PS5SX2.git toolchain/PS5SX2
+
+      - name: Prepare PS5 payload SDKs, AGC link stubs, and ps5-native-tool
+        run: |
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          bash toolchain/setup.sh
+
+      - name: Build RevoFX (ps5-revofx.elf)
+        run: |
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          export PS5SX2="$PWD/toolchain/PS5SX2"
+          bash toolchain/build-revofx.sh
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: revofx-build-logs
+          path: |
+            toolchain/setup.log
+            toolchain/module-build.log
+          if-no-files-found: ignore
+
+      - name: Upload ps5-revofx.elf artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps5-revofx-elf
+          path: |
+            dist/ps5-revofx.elf
+            dist/ps5-revofx-oneshot.elf
+            dist/SHA256SUMS.txt

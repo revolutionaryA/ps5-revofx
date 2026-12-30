@@ -55,6 +55,7 @@ __pycache__/
 /toolchain/sdk285/
 /toolchain/bin/
 /toolchain/module-build.log
+/toolchain/setup.log
 /toolchain/PS5SX2/
 /dist/
 .DS_Store
@@ -76,6 +77,9 @@ __pycache__/
 # FSR4 fork: the F1 data header holds pieces of the owner's student network (native/m3b3/fsr4/gen_f1_h.py)
 native/m3b3/fsr4/fsr4_f1_data.h
 native/m3b3/fsr4/fsr4_f4_data.h
+native/one/game_build_0103.h
+native/one/game_patches_0103.h
+native/one/game_vipatch_0103.h
 /toolchain/module-build-f1.log
 /toolchain/module-build-f4.log
 native/one/d2s-obj/

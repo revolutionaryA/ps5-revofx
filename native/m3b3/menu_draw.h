@@ -62,7 +62,11 @@
 #define MD_TILE_TEXELS 16384u
 #define MD_BUF_TPR 30u /* tiles in a display-buffer row (3840 / 128) */
 #ifndef MD_VERSION
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+#define MD_VERSION "REVOFX 1.0 · 30FPS"
+#else
 #define MD_VERSION "V0.10 TEST 2"
+#endif
 #endif
 #ifndef G6_FSR3
 #define G6_FSR3 1 /* PC menu_preview.cpp builds without g6_build_config.h */
@@ -140,6 +144,10 @@ enum
     IT_ORIGGAME,  /* upscaling (DESIGN-GAMEBLOOM-1219 commit 3): an action row -> ORIGINAL GAME SETTINGS (MD_LK), in the
                    * place of IT_GAMEGFX; Game graphics is back there instead with /data/viceFx/ps5-fg-menu-gamegfx */
     IT_LANG,      /* main, the last row: the menu's language, ENGLISH / CHINESE (/data/viceFx/ps5-fg-lang-zh, live; menu_lang.h) */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    IT_REVO2K,    /* upscaling (RevoFX): 2K-only VRAM boost (-384 MiB cut = 5852 MiB VRAM, drops 4K FSR4 chains; next launch) */
+    IT_REVOHZ,    /* main (RevoFX): Menu FPS / Hz - AUTO 120HZ (default) / 60HZ (RGB) / 30 ALL */
+#endif
     IT_COUNT
 };
 /* IT_OVLPOS's values (the last one shown only) */
@@ -376,7 +384,11 @@ static const md_item MD_IT[IT_COUNT] = {
     {"✚", "Save as preset", 0, {}, ""}, /* help from md_state */
     {"▤", "Overlay", 4, {"OFF", "STATS", "GAME FPS", "BOTH"},
      "STATS: fps, temperatures, clocks, fan, APU watts (at once).\nGAME FPS: the game’s own counter (next launch)."},
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    {"≈", "Motion blur", 2, {"ON", "OFF"}, "ON (default): native 30fps motion blur preserved.\nApplies at the next launch."},
+#else
     {"≈", "Motion blur", 2, {"ON", "OFF"}, "OFF (default): no blur smearing the generated frames.\nApplies at the next launch."},
+#endif
     {"⇥", "Skip intro logos", 2, {"OFF", "ON"},
      "Skips the logo movie at startup (ZiZc3’s patch).\nApplies at the next launch."},
     {"☀", "Dynamic weather", 2, {"OFF", "ON"},
@@ -422,8 +434,13 @@ static const md_item MD_IT[IT_COUNT] = {
      "PSSR 35%: sharpest; small dots can flicker on foliage\nagainst bright sky. GAME TAA: none, softer. Next launch."},
     {"↻", "Keep after restart", 2, {"OFF", "ON"},
      "ON: these picks come back each launch (one short hitch\nonce loaded)."},
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    {"◈", "Texture detail", 2, {"OFF", "AUTO"},
+     "FSR4 precision texture LOD bias (mode 2). AUTO:\nsharp textures without distant shimmer. Applies at once."},
+#else
     {"◈", "Texture detail", 2, {"OFF", "AUTO"},
      "The game’s own texture LOD bias. AUTO: textures as\nsharp as the render size allows. Applies at once."},
+#endif
     /* V1 (THIET-KE-VICETUNER-PORT.md 3.1): 70 / 80 / 90 % beside the four wider ones; live while the view code is in
      * (menu.inc fov_live, md_fov_live below) */
     {"◉", "Field of view", MD_FOV_NVALS, {"70 %", "80 %", "90 %", "100 %", "110 %", "120 %", "130 %", "140 %"},
@@ -451,6 +468,12 @@ static const md_item MD_IT[IT_COUNT] = {
      "Where the STATS bar sits (Overlay row). At once. AUTO:\nthe bottom while OnionHEN Mod’s bar is set to the top."},
     {"◈", "Original game", 0, {}, "The game's own colour, bloom, grain and lens, and the\ntwo quality locks. From ViceTuner by HSgod."},
     {"◈", "Language", 2, {"ENGLISH", "CHINESE"}, MD_LANG_HELP[0]},
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    {"▦", "2K-only VRAM boost", 2, {"OFF", "ON (+640M)"},
+     "ON: drops 4K FSR4 pool (-384 MiB cut, 5852 MiB VRAM).\nLocks output to 1440P. Applies at the next launch."},
+    {"⚡", "Menu FPS / Hz", 3, {"AUTO 120HZ", "60HZ (RGB)", "30 ALL"},
+     "3D gameplay locked 30 fps; map & menus 60-120 fps.\nAUTO 120HZ probes 120 Hz TV. 60HZ / 30 ALL: next launch."},
+#endif
 };
 static_assert(FAN_NVALS == 6, "the Fan row's values are k_fan_names");
 /* the Render resolution row's values, the highest first: the row starts at the one the game launched with */
@@ -977,7 +1000,22 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
  * LSFG in SDR, LSFG's rows show with LSFG, "LSFG in HDR" in HDR only) */
 static void md_build_pages(const md_state &s)
 {
-#if G6_FSR4_F4
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX pure 30fps native ultra-quality menu: all frame-generation rows stripped; 2K30/4K30 presets,
+     * Upscaling (FSR4 / 2K / 4K), Game Graphics, and smart Menu FPS / Hz sit front and center. */
+    static const int MAIN[] = {IT_PRESET, IT_UPSCALE, IT_GAMEGFX, IT_RCAS, IT_REVOHZ, IT_TUNING, IT_PATCHES, IT_LANG};
+    static const int PATCHES[] = {IT_RES,     IT_F4LUP, IT_OVERLAY, IT_BLUR, IT_SKIPINTRO,
+                                  IT_WEATHER, IT_FOV,   IT_AUTO,    IT_XML};
+    const int npatches = (int)(sizeof(PATCHES) / sizeof(PATCHES[0]));
+    int tuning[MD_MAX_ITEMS], n = 0;
+    tuning[n++] = IT_ANTILAG; /* RevoFX: -11 to -20 ms 30fps input lag reduction (auto-bypasses in 60/120fps menus) */
+    tuning[n++] = IT_OVLPOS;
+    tuning[n++] = IT_MENUKEY;
+    tuning[n++] = IT_FAN;
+    tuning[n++] = IT_SAVE;
+    tuning[n++] = IT_LOOKWORLD;
+    const bool ovl_tuning = true, mk_tuning = true;
+#elif G6_FSR4_F4
     /* F4i: an FSR4 build's Frame gen row (MOTION beside FSR4, next launch); F4s step 4: the Generator row under it -
      * MOTION / FSR3, live */
     /* F5g: the Multiplier row under Frame gen - ten rows (MD_MAX_ITEMS) */
@@ -988,14 +1026,6 @@ static void md_build_pages(const md_state &s)
      * (below); FSR4's launch pairs need it until a live render switch is known clean (F4r). Ten rows (MD_MAX_ITEMS) */
     static const int PATCHES[] = {IT_RES,     IT_F4LUP,  IT_OVERLAY, IT_BLUR, IT_SKIPINTRO,
                                   IT_WEATHER, IT_WSTORY, IT_FOV,     IT_AUTO, IT_XML};
-#else
-    static const int MAIN[] = {IT_PRESET, IT_MODE, IT_GEN, IT_RCAS, IT_TUNING, IT_UPSCALE, IT_PATCHES, IT_LANG}; /* WMENU3 L1 */
-    /* no Launch resolution row (2026-12-04): the game launches at its own size and RENDER RESOLUTION (Upscaling)
-     * picks the render live - live changes only go down from the launch size, so a lower launch only took sizes
-     * away. /data/viceFx/ps5-fg-profile-balanced / -fast / -perf set by hand still work (patches.inc); the menu clears them
-     * when it writes the settings. */
-    static const int PATCHES[] = {IT_OVERLAY, IT_BLUR, IT_SKIPINTRO, IT_WEATHER, IT_WSTORY, IT_FOV, IT_AUTO, IT_XML};
-#endif
     const int npatches = (int)(sizeof(PATCHES) / sizeof(PATCHES[0]));
     /* F4s step 4: an FSR4 build has no LSFG - LSFG set by hand runs MOTION there, and its rows stay away */
     const int gen = G6_FSR4_F4 && s.v[IT_GEN] == GEN_LSFG ? GEN_MOTION : s.v[IT_GEN];
@@ -1010,22 +1040,43 @@ static void md_build_pages(const md_state &s)
         tuning[n++] = IT_FLOW;
     if (gen == GEN_LSFG && s.hdr)
         tuning[n++] = IT_LSFGHDR;
-    /* Overlay position (owner 12-16), before Anti-Lag when Tuning keeps room for it, Anti-Lag, Fan, Save as preset and
-     * Look & world (an FSR4 build always: 10 rows at most then); else under Overlay on Game patches (a build with
-     * LSFG while LSFG runs in HDR: 8 rows there, 10 with it and the Menu button) */
     const bool ovl_tuning = n + 5 <= MD_MAX_ITEMS;
     if (ovl_tuning)
         tuning[n++] = IT_OVLPOS;
     tuning[n++] = IT_ANTILAG;
-    /* the Menu button (menu_key.h), beside Anti-Lag: Tuning has 9 rows at most with it in an FSR4 build (no LSFG
-     * there). In a build with LSFG, LSFG in HDR already fills the page's 10: there it goes on Game patches (8 rows in
-     * such a build), before Your XML patches */
     const bool mk_tuning = n + 4 <= MD_MAX_ITEMS; /* it, Fan, Save as preset, Look & world */
     if (mk_tuning)
         tuning[n++] = IT_MENUKEY;
     tuning[n++] = IT_FAN; /* F5f */
     tuning[n++] = IT_SAVE;
     tuning[n++] = IT_LOOKWORLD; /* ViceTuner port V2: -> LOOK & WORLD (10 rows at most here) */
+#else
+    static const int MAIN[] = {IT_PRESET, IT_MODE, IT_GEN, IT_RCAS, IT_TUNING, IT_UPSCALE, IT_PATCHES, IT_LANG}; /* WMENU3 L1 */
+    static const int PATCHES[] = {IT_OVERLAY, IT_BLUR, IT_SKIPINTRO, IT_WEATHER, IT_WSTORY, IT_FOV, IT_AUTO, IT_XML};
+    const int npatches = (int)(sizeof(PATCHES) / sizeof(PATCHES[0]));
+    const int gen = s.v[IT_GEN];
+    int tuning[MD_MAX_ITEMS], n = 0;
+    tuning[n++] = IT_HUD;
+    if (gen != GEN_LSFG || s.hdr)
+        tuning[n++] = IT_UIMASK;
+    tuning[n++] = IT_SCENE;
+    if (gen == GEN_LSFG || (gen == GEN_MOTION && !s.hdr) || s.f4t_guard)
+        tuning[n++] = IT_GUARD;
+    if (gen == GEN_LSFG)
+        tuning[n++] = IT_FLOW;
+    if (gen == GEN_LSFG && s.hdr)
+        tuning[n++] = IT_LSFGHDR;
+    const bool ovl_tuning = n + 5 <= MD_MAX_ITEMS;
+    if (ovl_tuning)
+        tuning[n++] = IT_OVLPOS;
+    tuning[n++] = IT_ANTILAG;
+    const bool mk_tuning = n + 4 <= MD_MAX_ITEMS;
+    if (mk_tuning)
+        tuning[n++] = IT_MENUKEY;
+    tuning[n++] = IT_FAN;
+    tuning[n++] = IT_SAVE;
+    tuning[n++] = IT_LOOKWORLD;
+#endif
     int patches[MD_MAX_ITEMS], np = 0;
     for (int i = 0; i < npatches && np < MD_MAX_ITEMS; i++)
     {
@@ -1069,7 +1120,11 @@ static void md_build_pages(const md_state &s)
      * /data/viceFx/ps5-fg-fsr4-skip-taa) is back on the page so its state shows; it takes the place of F4r's render-switch
      * test row (IT_F4R_KIT, a three-minute developer capture: the page holds MD_MAX_ITEMS rows) */
     /* as many as fit: a Pro in TAA mode has one row more */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    static const int f4rows[3] = {IT_F4TAA, IT_REVO2K, IT_F4K_CMP};
+#else
     static const int f4rows[3] = {IT_F4TAA, IT_F4K_CMP, IT_F4K_FG};
+#endif
     for (int k = 0; G6_FSR4_F4 && k < 3 && m < MD_MAX_ITEMS; k++)
         up[m++] = f4rows[k];
     md_page_set(4, up, m, s);
@@ -1102,6 +1157,15 @@ static const char *const MD_GG_TITLES[MD_GG_NPAGES] = {"GAME GRAPHICS", "SHADOWS
 static const char *const MD_GG_SUBS[MD_GG_NSUB] = {"Shadows", "Lighting", "Draw distance", "Effects and water",
                                                    "Textures", "Post and more"};
 static const char *const MD_GG_ICONS[MD_GG_NPAGES] = {"▦", "☀", "✦", "⇥", "≈", "▦", "≈"};
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+#define MD_GG_NPRESETS 5
+static const char *const MD_GG_PRESETS[MD_GG_NPRESETS] = {"GAME", "2K30 ULTRA", "4K30 MAX", "EXTREME", "SERIES X"};
+static inline int md_gg_level(int preset)
+{
+    (void)preset;
+    return 0;
+}
+#else
 #define MD_GG_NPRESETS 4
 static const char *const MD_GG_PRESETS[MD_GG_NPRESETS] = {"GAME", "SERIES X", "SERIES S", "SERIES S LOW"};
 /* the preset row's index -> seriess.inc's level and SERIES X (the files: patch-seriesx / -seriess / -seriess-low) */
@@ -1109,6 +1173,7 @@ static inline int md_gg_level(int preset)
 {
     return preset == 2 ? 1 : preset == 3 ? 2 : 0;
 }
+#endif
 enum
 {
     MD_GG_ID_ON = 1000, /* page 5's rows in g_md_rowid */
@@ -1202,11 +1267,20 @@ static const char *const MD_GG_ON_HELP_FULL1 =
     "OFF: the game keeps its own values. ON: they are read\nas it starts; the pages below lower them. Next launch.";
 static const char *const MD_GG_ON_HELP_FULL5 =
     "ON from the next launch: the game’s values are read\nas it starts; the pages below lower them.";
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+static const char *const MD_GG_PRESET_HELP[MD_GG_NPRESETS] = {
+    "GAME (Default): keeps stock PS5 graphics settings for\nrock-solid 30fps with FSR4 upscaling. Next launch.",
+    "2K30 ULTRA (Optional): 4096 shadows, Ultra GI/RT/LOD,\nAF16x & volumetrics. Heavier than stock PS5. Next launch.",
+    "4K30 MAX (Optional): Ultra GI/reflections/textures &\nAF16x, High shadows/volumetrics. Next launch.",
+    "EXTREME (Optional): pushes RT/SSRO/LOD/HD cars to max\nlimit (heavy, may dip below 30fps). Next launch.",
+    "SERIES X (Optional): applies Xbox Series X comparison\nvalues. Applies at the next launch."};
+#else
 static const char *const MD_GG_PRESET_HELP[MD_GG_NPRESETS] = {
     "GAME: the game’s own PS5 values. SERIES X / S: its Xbox\nvalues where this console’s are higher. Next launch.",
     "The game’s own Xbox Series X values: 10 rows lower,\n2 raised (with the fuse). Applies at the next launch.",
     "The game’s own Xbox Series S values wherever this\nconsole’s are higher. Applies at the next launch.",
     "One step under Series S: shorter draw distance, simpler\nshadows and effects. Applies at the next launch."};
+#endif
 static const char *const MD_GG_PRESET_X_OFF_HELP =
     "SERIES X: its 2 raised rows are off (the fuse tripped\nor no baseline yet): only its 10 lower rows apply.";
 static const char *const MD_GG_PRESET_PRO_HELP = "A PS5 Pro keeps the game’s values:\n/data/viceFx/ps5-fg-patch-seriess-pro allows changes.";
@@ -1221,7 +1295,11 @@ static const char *const MD_GG_L2_LOWEST = "The game’s own value is already th
 static const char *const MD_GG_L2_NOTYET = "Not offered yet: not measured on a PS5.";
 static const char *const MD_GG_L2_HELD = "/data/viceFx/ps5-fg-patch-lightgfx-off lets this row work.";
 /* F4z3 (7.2 / 7.3) */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+static const char *const MD_GG_L2_LOWER = "Applies at the next launch (higher or lower).";
+#else
 static const char *const MD_GG_L2_LOWER = "Lower only. From the next launch.";
+#endif
 static const char *const MD_GG_L2_LENS = "A higher number is a smaller lens flare buffer.";
 static const char *const MD_GG_L2_UNTESTED = "Untested: no reader of this setting found in the PS5 game.";
 static const char *const MD_GG_L2_LOWEST_UP = "The game’s own value is already the cheapest.";
@@ -1232,7 +1310,13 @@ static const char *const MD_GG_L2_NOLENS = "Lens flares are OFF (their patch): t
 /* the flags of the next launch's plan (seriess.inc: the same files) */
 static inline unsigned md_gg_flags(const md_gg &g)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    const unsigned revo = g.preset == 1 ? SS_F_REVO_2K30 : g.preset == 2 ? SS_F_REVO_4K30 : g.preset == 3 ? SS_F_REVO_EXTREME : 0u;
+    return (g.full ? SS_F_FULL : 0u) | (g.full && g.untested ? SS_F_UNTESTED : 0u) |
+           (g.up_ok ? (SS_F_UP_OK | SS_F_ALLOW_UP | revo) : 0u);
+#else
     return (g.full ? SS_F_FULL : 0u) | (g.full && g.untested ? SS_F_UNTESTED : 0u) | (g.up_ok ? SS_F_UP_OK : 0u);
+#endif
 }
 /* a row the pages show and the menu writes: manual, its tier on (the full list's pages only with it) */
 static inline bool md_gg_row_shown(const md_gg &g, const ss_row *r)
@@ -1322,8 +1406,13 @@ static int md_gg_options(const md_gg &g, const ss_row *r, const char **names, ui
     for (int c = 0; c < r->nchoices && c < SS_MAX_CHOICES && n < MD_MAX_VALS - 1; c++)
     {
         const uint32_t cv = r->choice_val[c];
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        /* RevoFX: unlock every valid choice (both higher Ultra/ON/16x and lower) for full control */
+        const bool take = !gk ? true : (sun ? true : cv != gv);
+#else
         /* F4z3 (7.2): a "dir up" row (a higher number is cheaper) offers the values above the game's */
         const bool take = !gk ? true : sun ? cv != gv : r->dir_up ? cv > gv : cv < gv;
+#endif
         if (!take)
             continue;
         names[n] = g_md_gg_vtxt[r->bit][c], vals[n++] = cv;
@@ -1339,8 +1428,12 @@ static uint8_t md_gg_plan(const md_gg &g, const ss_row *r, uint32_t *v)
     for (int b = 0; g.on && b < SS3_NROWS; b++)
         if (ss_bit_get(&g.pick_set, (unsigned)b))
             own[n].bit = (uint8_t)b, own[n].value = g.pick[b], n++;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    return ss_row_plan_ex(r, 0, g.preset == 4, md_gg_flags(g), own, n, &g.skip, g.live.allow && !g.keytest, v);
+#else
     return ss_row_plan_ex(r, md_gg_level(g.preset), g.preset == 1, md_gg_flags(g), own, n, &g.skip,
                           g.live.allow && !g.keytest, v);
+#endif
 }
 /* a member's row: its item, the pad's data, the value shown, and its help into h */
 static void md_gg_member(const md_gg &g, int state, const ss_row *r, md_item &it, md_gg_row &gr, int &val, char *h,
@@ -1562,7 +1655,11 @@ static void md_build_gg_pages(const md_gg &g)
         snprintf(hb[n - 1], HN, "%s",
                  g.live.off      ? MD_GG_OFF_HELP
                  : !g.live.allow ? MD_GG_PRESET_PRO_HELP
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+                 : p >= 1 && !g.up_ok ? "Safety fuse tripped after 2 early exits:\npick a preset again to reset it for next launch."
+#else
                  : p == 1 && !g.up_ok ? MD_GG_PRESET_X_OFF_HELP
+#endif
                                       : MD_GG_PRESET_HELP[p]);
     }
     static const char *const SHORT[8] = {
@@ -1608,7 +1705,12 @@ static void md_build_gg_pages(const md_gg &g)
 static int md_gg_back(int page, int *row)
 {
     if (page == MD_GG)
+    {
+        const int r0 = md_row_of(0, IT_GAMEGFX);
+        if (r0 >= 0)
+            return *row = r0, 0;
         return *row = md_row_of(4, IT_GAMEGFX), 4;
+    }
     if (page > MD_GG && page < MD_GG + MD_GG_NPAGES)
         return *row = md_row_of(MD_GG, MD_GG_ID_SUB + page - MD_GG - 1), MD_GG;
     return -1;

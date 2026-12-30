@@ -276,10 +276,96 @@ static inline void ss_put_row(uint8_t *p, uint16_t off, uint8_t kind, uint8_t bi
 }
 
 /* F4z3 flags (3.7): the full list (patch-gamegfx-full), its B rows (test-gamegfx-untested), and the fuse's leave to go
- * above this console's own values (4.3: SERIES X's two set rows, the key swap) */
+ * above this console's own values (4.3: SERIES X's two set rows, the key swap).
+ * RevoFX extensions: SS_F_ALLOW_UP unlocks bidirectional SS_OP_SET for user choices and RevoFX realistic ultra presets
+ * (2K30 ULTRA, 4K30 MAX, EXTREME) while keeping full max/bounds/fuse safety checks. */
 #define SS_F_FULL 1u
 #define SS_F_UNTESTED 2u
 #define SS_F_UP_OK 4u
+#define SS_F_ALLOW_UP 8u
+#define SS_F_REVO_2K30 16u
+#define SS_F_REVO_4K30 32u
+#define SS_F_REVO_EXTREME 64u
+#define SS_F_REVO_MASK (SS_F_REVO_2K30 | SS_F_REVO_4K30 | SS_F_REVO_EXTREME)
+
+/* RevoFX pure realistic graphics presets (30 fps native budget on PS5 Slim / PS5).
+ * Returns 1 and sets *val when the preset targets this bit; 0 leaves the game's native value untouched. */
+static inline int ss_revo_val(unsigned bit, unsigned flags, uint32_t *val) {
+    const int ext = (flags & SS_F_REVO_EXTREME) != 0;
+    const int p2k = !ext && (flags & SS_F_REVO_2K30) != 0;
+    const int p4k = !ext && !p2k && (flags & SS_F_REVO_4K30) != 0;
+    if (!ext && !p2k && !p4k)
+        return 0;
+    switch (bit) {
+    /* Shadows: 4096 (ultra=3) on 2K30/Extreme, 2048 (high=2) on 4K30 for rock-solid 30fps */
+    case 0: *val = p4k ? 2u : 3u; return 1;            /* DirectionalShadowQuality */
+    case 1: *val = p4k ? 2u : 3u; return 1;            /* LocalShadowQuality */
+    case 2: *val = 3u; return 1;                       /* ShadowSoftShadows */
+    case 3: *val = p4k ? 2u : 3u; return 1;            /* ShadowAlphaShadowQuality */
+    case 4: *val = p4k ? 2u : 3u; return 1;            /* ShadowGrassShadows */
+    case 5: *val = 1u; return 1;                       /* ShadowLongShadows */
+    case 6: *val = 1u; return 1;                       /* ShadowAlphaTintedShadows */
+    case 7: *val = 0x3f800000u; return 1;              /* DirectionalScreenSpaceShadowQuality = 1.0 */
+    case 8: *val = 0x3f800000u; return 1;              /* WorldHeightShadowQuality = 1.0 */
+    case 41: *val = 1u; return 1;                      /* ShadowParticleShadows */
+    /* Lighting, GI, reflections & RT */
+    case 9: *val = 3u; return 1;                       /* GlobalIlluminationQuality */
+    case 10: *val = 3u; return 1;                      /* LightingQuality */
+    case 11: *val = 3u; return 1;                      /* ReflectionQuality */
+    case 12: *val = 3u; return 1;                      /* MirrorQuality */
+    case 13: *val = 3u; return 1;                      /* SubsurfaceScatterQuality */
+    case 14: *val = ext ? 8u : p2k ? 4u : 2u; return 1;/* SsroSampleCount */
+    case 24: *val = 3u; return 1;                      /* AlphaTransmission */
+    case 37: *val = ext ? 3u : 2u; return 1;           /* RtDirectionalShadows */
+    case 38: *val = ext ? 3u : p2k ? 2u : 1u; return 1;/* RtLocalShadows */
+    case 39: *val = p4k ? 0u : 1u; return 1;           /* RtLODLightShadows */
+    case 40: *val = ext ? 3u : 2u; return 1;           /* BvhQuality */
+    case 42: *val = 1u; return 1;                      /* RtDynamicShadows */
+    case 45: *val = 3u; return 1;                      /* AmbientLightingQuality */
+    /* Draw distance, LOD & geometry */
+    case 15: *val = ext ? 0x40000000u : p2k ? 0x3fc00000u : 0x3fa00000u; return 1; /* GrassLod: 2.0 / 1.5 / 1.25 */
+    case 16: *val = ext ? 0x40000000u : p2k ? 0x3fc00000u : 0x3fa00000u; return 1; /* LodScale: 2.0 / 1.5 / 1.25 */
+    case 17: *val = ext ? 0x3f000000u : 0x3f400000u; return 1; /* SmallCullThreshold: 0.5 / 0.75 (keeps more detail) */
+    case 18: *val = 3u; return 1;                      /* Tessellation */
+    case 19: *val = 3u; return 1;                      /* TreeQuality */
+    case 20: *val = 1u; return 1;                      /* TreeTessellationEnabled */
+    case 21: *val = 3u; return 1;                      /* ImposterQuality */
+    case 84: *val = 3u; return 1;                      /* TerrainQuality */
+    case 85: *val = p4k ? 2u : 3u; return 1;           /* TerrainShadowQuality */
+    /* Textures, AF16x & materials */
+    case 46: *val = 16u; return 1;                     /* AnisotropicFiltering = 16x */
+    case 50: *val = 3u; return 1;                      /* HairQuality */
+    case 52: *val = 3u; return 1;                      /* TextureQuality */
+    case 57: *val = 3u; return 1;                      /* HairGpuMemoryBudget */
+    case 71: *val = ext ? 40u : 20u; return 1;         /* MaxTexUpgradesPerFrame */
+    case 78: *val = 3u; return 1;                      /* PedMaxTextureQuality */
+    case 79: *val = 3u; return 1;                      /* PedPropMaxTextureQuality */
+    case 88: *val = 3u; return 1;                      /* VehicleMaxTextureQuality */
+    case 89: *val = ext ? 8u : p2k ? 4u : 2u; return 1;/* VehicleHDCount */
+    case 94: *val = 3u; return 1;                      /* WeaponMaxTextureQuality */
+    case 97: *val = 3u; return 1;                      /* TimecycleQuality */
+    /* Effects, volumetrics & water */
+    case 22: *val = 3u; return 1;                      /* HairSimulationQuality */
+    case 23: *val = 3u; return 1;                      /* ParticleQuality */
+    case 25: *val = 3u; return 1;                      /* DecalQuality */
+    case 26: *val = 3u; return 1;                      /* DeepsurfaceQuality */
+    case 27: *val = 3u; return 1;                      /* FurDisplayQuality */
+    case 28: *val = 3u; return 1;                      /* pOMQuality */
+    case 29: *val = p4k ? 2u : 3u; return 1;           /* VolumetricsLightingQuality */
+    case 30: *val = 1u; return 1;                      /* VolumetricsRaymarchResolutionUnclamped */
+    case 31: *val = 3u; return 1;                      /* WaterLightingQuality */
+    case 32: *val = 3u; return 1;                      /* WaterSimulationQuality */
+    case 33: *val = 3u; return 1;                      /* WaterSurfaceWaveSimQuality */
+    case 34: *val = 3u; return 1;                      /* WaterTessellationQuality */
+    case 77: *val = 3u; return 1;                      /* ParticleLightingQuality */
+    case 81: *val = p4k ? 2u : 3u; return 1;           /* ScatteringVolumeQuality */
+    case 90: *val = p4k ? 2u : 3u; return 1;           /* VolumetricsRaymarchQuality */
+    case 91: *val = 1u; return 1;                      /* WaterReflectionSSR */
+    case 92: *val = 3u; return 1;                      /* WaterReflectionQuality */
+    case 93: *val = 3u; return 1;                      /* WaterRefractionQuality */
+    default: return 0;
+    }
+}
 
 /* may a row take an own choice under these flags? (the tier A rows need the full list, the B rows its test switch) */
 static inline int ss_row_offered(const struct ss_row *r, unsigned flags) {
@@ -304,10 +390,19 @@ static inline uint8_t ss_row_plan_ex(const struct ss_row *r, int level, int x, u
     for (int k = 0; k < nown; k++)
         if (own[k].bit == r->bit && ss_row_offered(r, flags)) {
             *value = own[k].value;
+            if ((flags & SS_F_ALLOW_UP) && (flags & SS_F_UP_OK))
+                return (uint8_t)(SS_OP_SET * 2 + wide1);
             if (op == SS_OP_SET) /* owner decision 6, C1 */
                 return r->kind;
             return r->dir_up ? (uint8_t)(SS_OP_RAISE * 2) : (uint8_t)(SS_OP_LOWER * 2 + wide1);
         }
+    if (!level && !x && (flags & SS_F_ALLOW_UP) && (flags & SS_F_UP_OK) && (flags & SS_F_REVO_MASK)) {
+        uint32_t rv = 0;
+        if (ss_revo_val(r->bit, flags, &rv) && rv <= r->max && (r->bit < SS_NROWS || (flags & SS_F_FULL))) {
+            *value = rv;
+            return (uint8_t)(SS_OP_SET * 2 + wide1);
+        }
+    }
     if (op == SS_OP_NOTE)
         return 0;
     if (level >= 2 && r->has_l2) {
@@ -406,9 +501,11 @@ static inline const char *ss_table_check_ex(const uint8_t *tab, int nrows, int x
         if (kind == 6 && !r->dir_up && (r->kind >> 1) != SS_OP_RAISE)
             return "a raise row that is not a `dir up` row or the small cull row";
         if ((kind == 8 || kind == 9) && (r->kind >> 1) != SS_OP_SET &&
-            !(r->lx_set && x && (flags & SS_F_UP_OK) && value == r->lx))
+            !(r->lx_set && x && (flags & SS_F_UP_OK) && value == r->lx) &&
+            !((flags & SS_F_ALLOW_UP) && (flags & SS_F_UP_OK)))
             return "a set row outside the sun shadow row and SERIES X's two";
-        if (kind > 3 && bit >= SS_NROWS && !ss_row_offered(r, flags))
+        if (kind > 3 && bit >= SS_NROWS && !ss_row_offered(r, flags) &&
+            !((flags & SS_F_ALLOW_UP) && (flags & SS_F_FULL) && (flags & SS_F_UP_OK)))
             return "a row of the full list that writes without its switch";
         prev_bit = bit;
     }

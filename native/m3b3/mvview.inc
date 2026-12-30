@@ -388,7 +388,11 @@ static void *mv_writer(void *arg)
         if (__atomic_load_n(&g_mv_state, __ATOMIC_ACQUIRE) != MV_SAVING)
         {
             refresh_track();
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+            usleep(20000);
+#else
             usleep(5000);
+#endif
             continue;
         }
         const uint64_t index = g_mv_index++;
@@ -452,6 +456,17 @@ static VkImageView mv_dummy_view(VkDevice device, VmaAllocator allocator, VkForm
 static void mvview_init(VkDevice device, VmaAllocator allocator)
 {
     const char *const L = "/data/viceFx/ps5-framegen-logs/ps5-worker.txt";
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX optimization: skip the 14.75 MiB developer MV-dump buffer, dummy images, and mvview/mvcalib shader
+     * compiles at startup. Install only what FSR4, live upscaling, LOD bias, and screenshots need. */
+    (void)device, (void)allocator;
+    if (!mv_install_hook())
+        return;
+    ul_install();
+    mv_start_writer();
+    flog(L, "mvview: RevoFX lean init (apply hook + live upscaler + writer %s; skipped 14.75 MiB debug capture buffer)\n",
+         g_mv_writer_ok ? "on" : "off");
+#else
     /* 2026-12-02: the UI layer's descriptor at start too, not only when a UI capture is armed (bring-up thread, not the
      * worker). Taken only if it is a 3840x2160 RGBA8 view like the built-in one; manual file overrides auto-discovery. */
     {
@@ -591,6 +606,7 @@ static void mvview_init(VkDevice device, VmaAllocator allocator)
     g_mv_ready = true;
     flog(L, "mvview: ready (mkdir /data/viceFx/ps5-mv-capture for %d captures, %d frames apart; writer thread %s)\n",
          MV_CAPTURES, MV_SPACING, g_mv_writer_ok ? "on" : "OFF - the present thread saves");
+#endif
 }
 
 

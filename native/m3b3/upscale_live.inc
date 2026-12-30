@@ -341,6 +341,22 @@ static void ul_start_native(void)
     static int done = 0;
     if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL))
         return;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX pure 30fps ultra-quality: keep upscaler/resolution choices across restarts by default, and on a fresh
+     * install enable FSR 4.1.2 (FSR4 FULL) + Texture detail AUTO so the first launch immediately renders 1440p Native AA
+     * with FSR 4.1.2 (or 4K if already selected). /data/viceFx/ps5-fg-revo-noinit opts out of first-boot defaults. */
+    if (!sw_on("/data/viceFx/ps5-fg-revo-init-done") && !sw_on("/data/viceFx/ps5-fg-revo-noinit"))
+    {
+        sw_set(UL_FLAG_KEEP, true);
+        sw_set(UL_FLAG_TAA, true);
+        sw_set("/data/viceFx/ps5-fg-upscaler-fsr4full", true);
+        sw_set("/data/viceFx/ps5-fg-upscaler-fsr4", false);
+        sw_set("/data/viceFx/ps5-fg-fsr4-skip-taa", true);
+        sw_set("/data/viceFx/ps5-fg-lodbias-auto", true);
+        sw_set("/data/viceFx/ps5-fg-revo-init-done", true);
+        flog(UL_LOG, "upscale: RevoFX first launch -> FSR 4.1.2 (FSR4 FULL), Game TAA under FSR4 SKIP, Keep after restart ON, Texture detail AUTO\n");
+    }
+#endif
     if (sw_on(UL_FLAG_KEEP)) /* Keep after restart: the picks stay; ul_poll takes them once the renderer is up */
     {
         flog(UL_LOG, "upscale: Keep after restart ON: Upscaler %s, output %s, render %s from the last session\n",
@@ -402,14 +418,22 @@ static void ul_install(void)
     const int fg_y = __atomic_load_n(&g_f4n_yield, __ATOMIC_SEQ_CST);
     const bool fg_holds = fg_asked && fg_y != F4N_Y_DONE && fg_y != F4N_Y_BOTH; /* F4q: BOTH keeps the row open */
     out_ok = out_ok && !fg_holds;
+    const bool revo_2k_only = false;
+#elif G6_FSR4_F4 && defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX 2K-only VRAM boost: read here too so init order vs f4_defer does not matter. */
+    const bool revo_2k_only = sw_on("/data/viceFx/ps5-fg-revo-2k-only");
+    out_ok = out_ok && !revo_2k_only;
+    const bool fg_asked = false;
 #else
     const bool fg_asked = false;
+    const bool revo_2k_only = false;
 #endif
     __atomic_store_n(&g_ul_out_ok, out_ok, __ATOMIC_RELEASE);
     flog(UL_LOG, "F4j: Output %s at this launch: scales %#x / %#x - %s\n", out_ok ? "opens" : "stays as launched", s90,
          s94,
          out_ok      ? (post1440 ? "post already 1440p: 4K is one reset"
                                  : "post = render: GAME TAA raises the post chain to 1440p / 4K through the game's reset")
+         : can && revo_2k_only ? "RevoFX 2K-only VRAM boost is ON this launch: Output stays 1440P (turn off and restart for 4K)"
          : can && fg_asked ? "Frame gen is ON this launch: the output stays 1440p until 4K is picked (F4n: MOTION then gives "
                        "its store to FSR4)"
          : s90 > UL_POST_1440 ? "the render is above the game's own 2/3"

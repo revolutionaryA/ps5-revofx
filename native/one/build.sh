@@ -85,8 +85,8 @@ elif [ "$VARIANT" = 120 ]; then
   if [ "${G6_FSR4_F1:-0}" = 1 ]; then # FSR4 fork, F1: the test module (toolchain/fsr4/build-f1-wsl.sh) has no frame generation
     grep -aqF -e 'F1 (FSR4 fork)' -e 'F1b (FSR4 fork)' -e 'F1c (FSR4 fork)' -e 'F2 (FSR4 fork)' -e 'F2b (FSR4 fork)' "$M3/vk.bin" || { echo "m3b3/vk.bin is not the F1 module: run toolchain/fsr4/build-f1-wsl.sh"; exit 1; }
   else
-    # F4b (FSR4 fork): no backend, so the compiler drops MOTION's body and its strings - that module names itself
-    grep -aq -e 'mvfg: descriptor sets' -e 'F4b (FSR4 fork)' "$M3/vk.bin" || { echo "m3b3/vk.bin is not an mvfg module: run the mvfg build first"; exit 1; }
+    # F4b / RevoFX (FSR4-only, no frame generation): accepts F4 module strings as well as mvfg
+    grep -aq -e 'mvfg: descriptor sets' -e 'F4b (FSR4 fork)' -e 'F4 (FSR4 fork)' "$M3/vk.bin" || { echo "m3b3/vk.bin is not an FSR4/mvfg module: run the module build first"; exit 1; }
   fi
   [ -f "$M3/vk_blob.o" ] && [ ! "$M3/vk.bin" -nt "$M3/vk_blob.o" ] || { echo "vk_blob.o is older than vk.bin: rebuild m3b3"; exit 1; }
   VKBIN="$M3/vk.bin"; VKO="$M3/vk_blob.o"; OUT=ps5-fg.elf; DEFS=-DONE_60=0
@@ -131,22 +131,30 @@ if [ "${CONTROL:-0}" = 1 ]; then OUT="${OUT%.elf}-control.elf"; DEFS="$DEFS -DON
 # TEST_DEFS: extra -D for a test build only, e.g. TEST_DEFS=-DGT_SHOWN=1 (the game's Graphics tab, gfxtab.inc)
 if [ -n "${TEST_DEFS:-}" ]; then DEFS="$DEFS $TEST_DEFS"; echo "test build: $TEST_DEFS"; fi
 rm -f "$HERE/$OUT"
-# LSFG 3.3 (12-21): Lossless Scaling 3.3.0.0's DLL has DXBC shaders only; the loader translates them to SPIR-V with
-# vkd3d-shader (third_party/vkd3d-shader, LGPL-2.1+, its DXBC -> SPIR-V part) into the cache the module reads
-# (native/dxbc2spv). Built apart: vkd3d's own code is not held to -Werror.
-D2S_DIR="$(cd "$HERE/../dxbc2spv" && pwd)"
-. "$D2S_DIR/sources.sh"
-D2S_O="$HERE/d2s-obj"; rm -rf "$D2S_O"; mkdir -p "$D2S_O"
-D2S_OBJS=()
-for f in "${D2S_SRCS[@]}" "$D2S_DIR/lsfg_cache.c"; do
-  o="$D2S_O/$(basename "$f" .c).o"
-  "$SDK/bin/prospero-clang" -O2 -w -c $D2S_CFLAGS -o "$o" "$f" 2>&1 | grep -v 'no version information' || true
-  test -s "$o" || { echo "BUILD FAILED: $f"; exit 1; }
-  D2S_OBJS+=("$o")
-done
-"$SDK/bin/prospero-clang" -Wall -Wextra -Werror -O2 $DEFS -I"$M2R" -I"$M3" -I"$M2" -I"$D2S_DIR" \
+# RevoFX pure 30fps native ultra-quality build (default 1): strips LSFG DXBC->SPIR-V translator and uses 2 display buffers
+REVO_QUALITY_ONLY=${REVO_QUALITY_ONLY:-1}
+if [ "$REVO_QUALITY_ONLY" = 1 ]; then
+  DEFS="$DEFS -DREVO_QUALITY_ONLY=1 -DNBUF=2"
+  D2S_OBJS=()
+else
+  DEFS="$DEFS -DREVO_QUALITY_ONLY=0"
+  # LSFG 3.3 (12-21): Lossless Scaling 3.3.0.0's DLL has DXBC shaders only; the loader translates them to SPIR-V with
+  # vkd3d-shader (third_party/vkd3d-shader, LGPL-2.1+, its DXBC -> SPIR-V part) into the cache the module reads
+  # (native/dxbc2spv). Built apart: vkd3d's own code is not held to -Werror.
+  D2S_DIR="$(cd "$HERE/../dxbc2spv" && pwd)"
+  . "$D2S_DIR/sources.sh"
+  D2S_O="$HERE/d2s-obj"; rm -rf "$D2S_O"; mkdir -p "$D2S_O"
+  D2S_OBJS=()
+  for f in "${D2S_SRCS[@]}" "$D2S_DIR/lsfg_cache.c"; do
+    o="$D2S_O/$(basename "$f" .c).o"
+    "$SDK/bin/prospero-clang" -O2 -w -c $D2S_CFLAGS -o "$o" "$f" 2>&1 | grep -v 'no version information' || true
+    test -s "$o" || { echo "BUILD FAILED: $f"; exit 1; }
+    D2S_OBJS+=("$o")
+  done
+fi
+"$SDK/bin/prospero-clang" -Wall -Wextra -Werror -O2 $DEFS -I"$M2R" -I"$M3" -I"$M2" ${D2S_DIR:+-I"$D2S_DIR"} \
   -DLANG_ZH_BIN="\"$M3/lang/zh-Hans.bin\"" -o "$HERE/$OUT" \
-  "$HERE/ps5fg.c" "$HERE/part_m2inj.c" "$HERE/part_m3b3c.c" "$VKO" ${DLLO[@]+"${DLLO[@]}"} "${D2S_OBJS[@]}" \
+  "$HERE/ps5fg.c" "$HERE/part_m2inj.c" "$HERE/part_m3b3c.c" "$VKO" ${DLLO[@]+"${DLLO[@]}"} ${D2S_OBJS[@]+"${D2S_OBJS[@]}"} \
   2>&1 | grep -v 'no version information' || true
 test -s "$HERE/$OUT" || { echo "BUILD FAILED: $OUT"; exit 1; }
 if [ "$NODLL" = 1 ] && grep -aqF 'This program cannot be run in DOS mode' "$HERE/$OUT"; then

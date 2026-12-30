@@ -774,7 +774,12 @@ static void dcbp_apply_after(void)
  * walk one completed kick's CHAIN links read-only (zero heap allocation, < 0.5 ms) and scan its last 64 links' pixel-
  * shader descriptor tables for the unique 3840x2160 fmt 56 UI T# (w[1] & ~0xff == 0xc3800000, w[2] == 0x021bc3bf,
  * w[3] == 0x91b00fac). Once found (state 1 -> 2 in mvfg_poll), both hooks short-circuit on one atomic load. */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+/* RevoFX: frame generation & UI masks are stripped; skip render-thread DCB UI-layer auto-scanning */
+static volatile int g_uiauto_state = 2;
+#else
 static volatile int g_uiauto_state = 0; /* 0 = scanning, 1 = found (ready for mvfg_poll), 2 = done / manual override */
+#endif
 /* /data/viceFx/ps5-fg-uidesc.txt named the layer (mvview.inc): the 10 s rescan (mvfg.inc, TEST 5N / F4y Y3) leaves it alone */
 static volatile bool g_uiauto_manual = false;
 static volatile int g_uiauto_lock = 0;

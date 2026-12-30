@@ -180,3 +180,6 @@ jobs:
 
       - name: LENSFX host test (the rows' floats, tan_y, the DOF's UBO copies; G6's natural vignetting tan)
         run: bash native/m3b3/fsr4/tests/run_wx_fx_test.sh
+
+      - name: RevoFX pure 30fps native ultra-quality host test (presets, unlocked 99-row engine, FG-free menu)
+        run: bash native/one/tests/run_revofx_test.sh

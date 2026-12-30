@@ -6623,6 +6623,14 @@ static void f4_defer(VkDevice device, VmaAllocator allocator, uint32_t qf)
     }
     else
         F4L("F4i: Frame gen OFF at launch (the menu's Frame gen row, then restart the game): real frames only\n");
+#elif defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    const bool revo_2k_only = sw_on("/data/viceFx/ps5-fg-revo-2k-only");
+    if (revo_2k_only)
+    {
+        __atomic_store_n(&g_ul_out_ok, false, __ATOMIC_RELEASE);
+        F4L("RevoFX: 2K-only VRAM boost ON (/data/viceFx/ps5-fg-revo-2k-only): leaving 4K FSR4 chains out (~140 MiB "
+            "pool instead of ~286 MiB) and locking Output to 1440P\n");
+    }
 #endif
     f4_mem_report("module start, before FSR4's reservation", 0, true);
 #if G6_FSR4_FG
@@ -6630,6 +6638,27 @@ static void f4_defer(VkDevice device, VmaAllocator allocator, uint32_t qf)
         uint64_t big = 0, sum = 0; /* F4z3 (THIET-KE-F4Z3 4.3): K0 for the gfx-up fuse - the kernel's, never f4q_kfree */
         f4_kernel_free(&big, &sum); /* the game's memory, also on a Pro with a pool (f4fg_free reads the pool there) */
         gs_up_start(sum); /* without Frame gen in the build: no baseline, the fuse stays off */
+    }
+#elif defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    {
+        /* RevoFX (G6_FSR4_FG=0): still run gs_up_start so the 120 s safety fuse disarms cleanly after optional
+         * upward Game Graphics presets/sliders succeed in-world. */
+        uint64_t sum = 0;
+        if (sceKernelAvailableDirectMemorySize)
+        {
+            const int64_t total = sceKernelGetDirectMemorySize();
+            int64_t from = 0;
+            for (int blocks = 0; blocks < 128 && from < total; blocks++)
+            {
+                int64_t at = 0;
+                size_t z = 0;
+                if (sceKernelAvailableDirectMemorySize(from, total, 0x200000, &at, &z) != 0 || z == 0)
+                    break;
+                sum += z;
+                from = at + (int64_t)z;
+            }
+        }
+        gs_up_start(sum);
     }
 #endif
     /* F4b: FSR4's memory NOW, while the kernel still has it (on the console every chain failed for memory when it was
@@ -6683,6 +6712,8 @@ static void f4_defer(VkDevice device, VmaAllocator allocator, uint32_t qf)
             const bool over = V.family == 1 && ((one[v] + margin + 0x1fffffull) & ~0x1fffffull) > cap;
 #if G6_FSR4_FG
             const bool fg_out = fg_holds_4k && V.oh == 2160u; /* F4i: Frame gen holds the 4K pairs' memory (not F4q's diet) */
+#elif defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+            const bool fg_out = revo_2k_only && V.oh == 2160u; /* RevoFX 2K-only VRAM boost: drop 4K chains */
 #else
             const bool fg_out = false;
 #endif
@@ -6697,9 +6728,13 @@ static void f4_defer(VkDevice device, VmaAllocator allocator, uint32_t qf)
             F4L("  chain %-8s (%s, %s): %d kernels, needs %.1f MiB%s%s%s\n", V.name, V.family ? "FSR4 FULL" : "FSR4", V.what,
                 V.nk, (double)one[v] / 1048576.0,
                 over     ? " - LEFT OUT: over the 400 MiB the reservation may take"
+#if !G6_FSR4_FG && defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+                : fg_out ? " - LEFT OUT in RevoFX 2K-only VRAM boost mode: Output stays 1440P"
+#else
                 : fg_out ? (g_f5_x3      ? " - LEFT OUT while Frame gen x3 runs (F5): Output stays 1440P"
                             : g_f4o_lsfg ? " - LEFT OUT: the Generator row is LSFG at launch (F4o): Output stays 1440P"
                                          : " - LEFT OUT while Frame gen runs (F4i); Output 4K brings it back (F4n)")
+#endif
                          : "",
                 f4_untrained(V) ? " - outside the student's trained range (1.333x-2.0x)" : "",
                 V.family == 1 && V.oh > 2u * V.lh
@@ -6735,6 +6770,30 @@ static void f4_defer(VkDevice device, VmaAllocator allocator, uint32_t qf)
         g_f4.last_want = need;
         if (r == VK_SUCCESS)
             r = vmaCreatePool(allocator, &pci, &g_f4.pool);
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY && !G6_FSR4_FG
+        /* Prism5-inspired graceful OOM fallback: if the ~286 MiB 4K+2K reservation fails under unexpected
+         * direct-memory pressure (e.g. another payload loaded), automatically step down to the ~140 MiB 1440p-only
+         * pool and lock Output to 1440P instead of letting FSR4 fail completely. */
+        if (r != VK_SUCCESS && g_f4m_need_1440 > 0 && g_f4m_need_1440 < need)
+        {
+            F4L("RevoFX OOM fallback: %.1f MiB 4K+2K pool failed (%d) -> retrying %.1f MiB 1440p-only pool\n",
+                (double)need / 1048576.0, (int)r, (double)g_f4m_need_1440 / 1048576.0);
+            pci.blockSize = g_f4m_need_1440;
+            g_f4.last_want = g_f4m_need_1440;
+            r = vmaCreatePool(allocator, &pci, &g_f4.pool);
+            if (r == VK_SUCCESS)
+            {
+                need = g_f4m_need_1440;
+                for (int v = 0; v < F4_NVAR; v++)
+                    if (f4_var_tab[v].oh == 2160u)
+                        g_f4.left_out[v] = true;
+                __atomic_store_n(&g_ul_out_ok, false, __ATOMIC_RELEASE);
+                flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
+                     "RevoFX OOM fallback: 1440p-only pool %.1f MiB OK (Output locked to 1440P)\n",
+                     (double)need / 1048576.0);
+            }
+        }
+#endif
         if (r != VK_SUCCESS)
         {
             g_f4.pool = VK_NULL_HANDLE;

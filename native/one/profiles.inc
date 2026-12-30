@@ -45,8 +45,19 @@ static const char *const FG_SETTINGS[] = {
     "patch-noblur-off", "patch-seriess", "patch-seriess-low", "patch-seriess-off", "patch-seriess-pro", "patch-gamegfx" /* F4z2 */,
     "patch-seriesx", "patch-gamegfx-full" /* F4z3 */,
     "fan-70", "fan-65", "fan-60", "fan-55", "fan-50" /* F5f: the Fan row (fan_switch.h) */,
-    "f5-nodyn", "f5-pin3", "f5-pin4" /* F5g: the Multiplier row (m3b3/fsr4/f5_pick.h f5_pin_n) */};
+    "f5-nodyn", "f5-pin3", "f5-pin4" /* F5g: the Multiplier row (m3b3/fsr4/f5_pick.h f5_pin_n) */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    , "upscaler-fsr4", "upscaler-fsr4full", "fsr4-skip-taa", "revo-2k-only", "revo-60hz", "revo-fixed30",
+    "patch-revo-2k30", "patch-revo-4k30", "patch-revo-extreme", "patch-revo-game"
+#endif
+};
 static const struct fg_profile FG_PROFILES[] = {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX pure 30fps FSR4 profile: never disables motion blur, never forces 40fps/120Hz.
+     * Enables FSR 4.1.2 + SKIP TAA + Keep after restart + Texture detail AUTO from the very first launch. */
+    {"default", "RevoFX 30fps - FSR 4.1.2 + SKIP TAA + Motion Blur ON", GP_MODEL_UNKNOWN, 0u,
+     {"gens0", "upscale-keep", "upscaler-taa", "upscaler-fsr4full", "fsr4-skip-taa", "lodbias-auto", NULL}},
+#else
     /* the settings every 11.60 Pro session of the picture work ran with (2026-11-29 .. 12-01): 40 -> 120 with motion
      * vectors (the default generator: no switch), the display at 120 Hz, the game locked to 40, motion blur off (it
      * smears what moves by itself and reads as ghosting), no intro logos, the close-game fix */
@@ -56,6 +67,7 @@ static const struct fg_profile FG_PROFILES[] = {
      * blur smears what moves, and frame generation makes ghosts of it. Its id is not balanced / fast / perf / 1080 / 720 / s<NN>:
      * /data/viceFx/ps5-fg-profile-<those> are the launch resolution's switches (patches.inc) */
     {"default", "Default - motion blur off", GP_MODEL_UNKNOWN, 0u, {"patch-noblur", NULL}},
+#endif
 };
 #define FG_PROFILE_N (sizeof(FG_PROFILES) / sizeof(FG_PROFILES[0]))
 

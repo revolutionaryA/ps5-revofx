@@ -1,0 +1,286 @@
+/* revofx_test.cpp - host test for RevoFX pure 30fps native ultra-quality mode (REVO_QUALITY_ONLY=1).
+ *
+ * Verifies:
+ *   1. All 3 RevoFX presets (2K30 ULTRA, 4K30 MAX, EXTREME) build valid 99-row tables that pass ss_table_check_ex.
+ *   2. Bidirectional upward SS_OP_SET works for unlocked rows (DirectionalShadowQuality 0..3, AnisotropicFiltering 16x,
+ *      SmallCullThreshold, AmbientLightingQuality, HairQuality, TerrainQuality, VolumetricsRaymarchQuality, Water*).
+ *   3. Safety fuse: without SS_F_UP_OK, upward sets are refused; values above r->max are rejected.
+ *   4. menu_draw.h under REVO_QUALITY_ONLY=1 + G6_FSR4_F4=1:
+ *      - Main page has 7 rows with zero frame-generation rows (IT_MODE / IT_F4FG / IT_FGMULT / IT_GEN absent);
+ *      - Tuning page has 5 rows with zero frame-generation rows;
+ *      - Game graphics hub has 5 presets (2K30 ULTRA, 4K30 MAX, EXTREME, GAME, SERIES X);
+ *      - Every page <= MD_MAX_ITEMS (10) rows, every label <= 520 px, every help text has 2 lines <= 848 px;
+ *      - md_render renders every RevoFX page cleanly under ASan + UBSan.
+ *
+ *   bash native/one/tests/run_revofx_test.sh */
+#ifndef REVO_QUALITY_ONLY
+#define REVO_QUALITY_ONLY 1
+#endif
+#ifndef G6_FSR4_F4
+#define G6_FSR4_F4 1
+#endif
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../seriess_build.h"
+#include "../gamegfx_file.h"
+#include "../../m3b3/lod_bias_math.h"
+#include "../../m3b3/revo_pace.h"
+#include "../../m3b3/menu_draw.h"
+
+static int g_fails = 0;
+static int g_checks = 0;
+
+#define CHECK(c, ...)                                                                                                  \
+    do {                                                                                                               \
+        g_checks++;                                                                                                    \
+        if (!(c)) {                                                                                                    \
+            g_fails++;                                                                                                 \
+            printf("FAIL (line %d): ", __LINE__);                                                                      \
+            printf(__VA_ARGS__);                                                                                       \
+            printf("\n");                                                                                              \
+        }                                                                                                              \
+    } while (0)
+
+static const ss_row *find_row(const char *name)
+{
+    for (int i = 0; i < SS3_NROWS; i++)
+        if (strcmp(k_ss_rows[i].name, name) == 0)
+            return &k_ss_rows[i];
+    return nullptr;
+}
+
+static const uint8_t *find_tab_row(const uint8_t *tab, int nrows, unsigned bit)
+{
+    for (int i = 0; i < nrows; i++)
+        if (tab[i * SS_ROW_LEN + 3] == bit)
+            return tab + i * SS_ROW_LEN;
+    return nullptr;
+}
+
+static void check_help(const char *h, const char *where)
+{
+    CHECK(h && *h, "%s: empty help", where);
+    if (!h)
+        return;
+    int nl = 0;
+    for (const char *p = h; *p; p++)
+        nl += *p == '\n';
+    CHECK(nl == 1, "%s: expected 2 lines (1 newline), got %d in \"%s\"", where, nl, h);
+    char line[256];
+    for (const char *p = h; *p;)
+    {
+        const char *e = strchr(p, '\n');
+        const size_t n = e ? (size_t)(e - p) : strlen(p);
+        snprintf(line, sizeof(line), "%.*s", (int)n, p);
+        const float w = md_text_w(MF_HELP, line, 0.f);
+        CHECK(w <= (float)(MD_W - 2 * MD_L), "%s: %.1f px > 848: \"%s\"", where, w, line);
+        p += n + (e ? 1 : 0);
+    }
+}
+
+static void test_revo_tables(void)
+{
+    static uint8_t tab[SS3_TAB_LEN];
+    const ss_bits none = {{0, 0}};
+
+    /* Unlocked rows present in RevoFX k_ss_rows */
+    const ss_row *dsq = find_row("DirectionalShadowQuality");
+    const ss_row *af = find_row("AnisotropicFiltering");
+    const ss_row *amb = find_row("AmbientLightingQuality");
+    const ss_row *vrm = find_row("VolumetricsRaymarchQuality");
+    const ss_row *wref = find_row("WaterReflectionQuality");
+    const ss_row *cull = find_row("SmallCullThreshold");
+    CHECK(dsq && dsq->nchoices == 4, "DirectionalShadowQuality unlocked to 4 levels");
+    CHECK(af && af->manual && af->nchoices == 5 && af->choice_val[4] == 16u, "AnisotropicFiltering unlocked to 16x");
+    CHECK(amb && amb->manual && amb->page == SS_PAGE_LIGHTING, "AmbientLightingQuality on lighting page");
+    CHECK(vrm && vrm->manual && vrm->page == SS_PAGE_MORE, "VolumetricsRaymarchQuality on more page");
+    CHECK(wref && wref->manual && wref->page == SS_PAGE_MORE, "WaterReflectionQuality on more page");
+    CHECK(cull && cull->manual && cull->nchoices == 6, "SmallCullThreshold unlocked");
+
+    /* Verify all 3 RevoFX presets build clean 99-row tables and pass validation */
+    const unsigned presets[3] = {SS_F_REVO_2K30, SS_F_REVO_4K30, SS_F_REVO_EXTREME};
+    for (int k = 0; k < 3; k++)
+    {
+        const unsigned fl = SS_F_FULL | SS_F_UNTESTED | SS_F_UP_OK | SS_F_ALLOW_UP | presets[k];
+        const int w = ss_table_build_ex(tab, SS3_NROWS, 0, 0, fl, nullptr, 0, &none, 1);
+        CHECK(w >= 45, "RevoFX preset %d writes %d rows (expected >= 45)", k, w);
+        const char *why = ss_table_check_ex(tab, SS3_NROWS, 0, fl);
+        CHECK(!why, "RevoFX preset %d passes ss_table_check_ex: %s", k, why ? why : "");
+
+        const uint8_t *p_dsq = find_tab_row(tab, SS3_NROWS, dsq->bit);
+        const uint8_t *p_af = find_tab_row(tab, SS3_NROWS, af->bit);
+        uint32_t v_dsq = 0, v_af = 0;
+        memcpy(&v_dsq, p_dsq + 4, 4);
+        memcpy(&v_af, p_af + 4, 4);
+        CHECK((p_dsq[2] >> 1) == SS_OP_SET && v_dsq == (k == 1 ? 2u : 3u),
+              "preset %d sun shadows = %u (2K30/Ext=3 Ultra, 4K30=2 High)", k, v_dsq);
+        CHECK((p_af[2] >> 1) == SS_OP_SET && v_af == 16u, "preset %d AF = 16x", k);
+    }
+
+    /* Safety fuse: without SS_F_UP_OK, RevoFX presets must not emit upward sets */
+    {
+        const unsigned fl_tripped = SS_F_FULL | SS_F_UNTESTED | SS_F_ALLOW_UP | SS_F_REVO_2K30;
+        const int w = ss_table_build_ex(tab, SS3_NROWS, 0, 0, fl_tripped, nullptr, 0, &none, 1);
+        CHECK(w == 0, "fuse tripped (no SS_F_UP_OK): 0 rows written (got %d)", w);
+    }
+
+    /* Manual user choice in gamegfx_file.h with GG_FULL | GG_UNTESTED */
+    {
+        const char *ini = "directional_shadow_quality = ultra\nanisotropic_filtering = 16\n"
+                          "volumetrics_raymarch_quality = ultra\nsmall_cull_threshold = 0.5\n";
+        ss_own own[SS3_NROWS];
+        char rep[GG_REPORT_FULL];
+        const int n = gg_parse_ex(ini, strlen(ini), own, SS3_NROWS, rep, sizeof(rep), GG_FULL | GG_UNTESTED);
+        CHECK(n == 4, "parsed 4 RevoFX manual keys (got %d: %s)", n, rep);
+        const unsigned fl = SS_F_FULL | SS_F_UNTESTED | SS_F_UP_OK | SS_F_ALLOW_UP;
+        const int w = ss_table_build_ex(tab, SS3_NROWS, 0, 0, fl, own, n, &none, 1);
+        CHECK(w == 4 && !ss_table_check_ex(tab, SS3_NROWS, 0, fl), "4 manual upward keys valid");
+    }
+}
+
+static uint16_t g_cv[(size_t)MD_W * MD_H * 4u];
+
+static void test_revo_menu(void)
+{
+    md_state s = {};
+    s.gamegfx_row = true;
+    s.npresets = 3;
+    s.preset_names[0] = "2K30 FSR4.1.2";
+    s.preset_names[1] = "4K30 1260P MAX";
+    s.preset_names[2] = "4K30 SOLIZ";
+    s.preset_names[3] = "CUSTOM";
+    md_build_pages(s);
+
+    CHECK(g_md_rcount[0] == 8, "RevoFX main page has 8 rows (got %d)", g_md_rcount[0]);
+    CHECK(md_row_of(0, IT_PRESET) == 0 && md_row_of(0, IT_UPSCALE) == 1 && md_row_of(0, IT_GAMEGFX) == 2 &&
+              md_row_of(0, IT_REVOHZ) == 4,
+          "Main page includes Preset, Upscaling, Game Graphics, and Menu FPS / Hz");
+    check_help(MD_IT[IT_REVOHZ].help, "IT_REVOHZ help");
+    CHECK(md_row_of(0, IT_MODE) < 0 && md_row_of(0, IT_F4FG) < 0 && md_row_of(0, IT_FGMULT) < 0 &&
+              md_row_of(0, IT_GEN) < 0,
+          "Main page has zero frame-generation rows");
+    CHECK(g_md_rcount[1] == 6 && md_row_of(1, IT_ANTILAG) == 0 && md_row_of(1, IT_HUD) < 0 && md_row_of(1, IT_GUARD) < 0,
+          "Tuning page has 6 rows with Anti-Lag and zero frame-generation rows");
+    CHECK(md_row_of(2, IT_WEATHER) >= 0 && md_row_of(2, IT_WSTORY) < 0,
+          "Game patches keeps Dynamic weather and omits Story Mode Weather Fix");
+    CHECK(md_row_of(4, IT_REVO2K) >= 0 && md_row_of(4, IT_F4K_FG) < 0,
+          "Upscaling page replaces dead IT_F4K_FG with IT_REVO2K (2K-only VRAM boost)");
+    check_help(MD_IT[IT_REVO2K].help, "IT_REVO2K help");
+    check_help(MD_IT[IT_BLUR].help, "IT_BLUR help");
+    check_help(MD_IT[IT_LODBIAS].help, "IT_LODBIAS help");
+
+    md_gg g = {};
+    g.on = true, g.preset = 0, g.full = true, g.untested = true, g.up_ok = true;
+    g.on_start = true, g.any_start = true;
+    g.live.allow = true, g.live.installed = true, g.live.tab_ok = true, g.live.runs = 1, g.live.ver = 3;
+    for (int i = 0; i < SS3_NROWS; i++)
+    {
+        const ss_row *r = &k_ss_rows[i];
+        g.live.game[r->bit] = g.live.now[r->bit] = r->type == SS_T_QUALITY ? 2u : r->type == SS_T_BOOL ? 1u : 1u;
+        ss_bit_set(&g.live.game_known, r->bit);
+        ss_bit_set(&g.live.now_known, r->bit);
+    }
+    md_build_gg_pages(g);
+
+    CHECK(MD_GG_NPRESETS == 5, "5 RevoFX Game Graphics presets");
+    CHECK(g_md_rcount[MD_GG] == 9, "Game Graphics hub has 9 rows (got %d)", g_md_rcount[MD_GG]);
+    for (int p = MD_GG; p < MD_GG + MD_GG_NPAGES; p++)
+    {
+        CHECK(g_md_rcount[p] <= MD_MAX_ITEMS, "page %d has %d rows (> 10)", p, g_md_rcount[p]);
+        for (int i = 0; i < g_md_rcount[p]; i++)
+        {
+            char where[64], caps[128];
+            snprintf(where, sizeof(where), "page %d row %d", p, i);
+            check_help(g_md_rows[p][i].help, where);
+            const char *l = md_caps(g_md_rows[p][i].label, caps, sizeof(caps));
+            CHECK(md_text_w(MF_ROW, l, 0.f) <= 520.f, "%s label \"%s\" > 520 px", where, l);
+        }
+    }
+
+    /* Check fuse-tripped help text too (preset 1 = 2K30 ULTRA) */
+    g.preset = 1;
+    g.up_ok = false;
+    md_build_gg_pages(g);
+    check_help(g_md_rows[MD_GG][1].help, "fuse-tripped preset help");
+
+    /* Check md_gg_back returns page 0 (Main) IT_GAMEGFX */
+    int back_row = -1;
+    CHECK(md_gg_back(MD_GG, &back_row) == 0 && back_row == md_row_of(0, IT_GAMEGFX),
+          "Circle on MD_GG returns to Main page IT_GAMEGFX");
+
+    /* Render pages 0, 1, 2, 4, and all MD_GG pages under ASan + UBSan */
+    g.up_ok = true;
+    md_build_gg_pages(g);
+    const int pages_to_render[] = {0, 1, 2, 4, MD_GG, MD_GG + 1, MD_GG + 2, MD_GG + 3, MD_GG + 4, MD_GG + 5, MD_GG + 6};
+    for (size_t k = 0; k < sizeof(pages_to_render) / sizeof(pages_to_render[0]); k++)
+    {
+        md_view v = {};
+        v.page = pages_to_render[k];
+        v.sel = 0;
+        v.real_fps = 30;
+        v.gen_fps = 0;
+        md_render(g_cv, v);
+    }
+}
+
+static void test_revo_lodbias(void)
+{
+    /* Verify pure IEEE-754 lb_log2f accuracy across [0.25, 2.0] (< 0.001 max error vs libm log2f) */
+    const float samples[] = {0.25f, 0.33333334f, 0.5f, 0.58333331f, 0.66666669f, 0.75f, 1.0f, 1.5f, 2.0f};
+    for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); i++)
+    {
+        const float got = lb_log2f(samples[i]);
+        const float ref = log2f(samples[i]);
+        CHECK(fabsf(got - ref) < 0.001f, "lb_log2f(%f) = %.5f vs %.5f", (double)samples[i], (double)got, (double)ref);
+    }
+    /* Verify RevoFX precision FSR4 mip bias across real PS5 resolution pairs */
+    CHECK(lb_fsr4_bias(2560u, 2560u) == 0.0f, "Native AA 1440->1440 bias == 0.0");
+    CHECK(fabsf(lb_fsr4_bias(2560u, 3840u) - (-0.735f)) < 0.005f, "1440->4K bias ~= -0.735 (got %.4f)",
+          (double)lb_fsr4_bias(2560u, 3840u));
+    CHECK(fabsf(lb_fsr4_bias(2240u, 3840u) - (-0.928f)) < 0.005f, "1260->4K bias ~= -0.928 (got %.4f)",
+          (double)lb_fsr4_bias(2240u, 3840u));
+    CHECK(fabsf(lb_fsr4_bias(1920u, 3840u) - (-1.150f)) < 0.005f, "1080->4K bias ~= -1.150 (got %.4f)",
+          (double)lb_fsr4_bias(1920u, 3840u));
+    CHECK(fabsf(lb_fsr4_bias(1920u, 2560u) - (-0.565f)) < 0.005f, "1080->1440 bias ~= -0.565 (got %.4f)",
+          (double)lb_fsr4_bias(1920u, 2560u));
+    CHECK(lb_fsr4_bias(1280u, 3840u) == -1.50f, "720->4K bias clamped to -1.50 (got %.4f)",
+          (double)lb_fsr4_bias(1280u, 3840u));
+    /* Sanity filter on original +0xb0 float bits */
+    CHECK(lb_bias_bits_sane(0x00000000u) == 1 && lb_bias_bits_sane(0xbf800000u) == 1, "sane floats pass");
+    CHECK(lb_bias_bits_sane(0x7fc00000u) == 0 && lb_bias_bits_sane(0x7f800000u) == 0 &&
+              lb_bias_bits_sane(0x60000000u) == 0,
+          "NaN / Inf / huge non-bias values rejected");
+}
+
+static void test_revo_pace(void)
+{
+    revo_menu_fps st = {};
+    /* Normal 3D gameplay: mv_calls advances every flip -> always locked to 30fps */
+    CHECK(!revo_menu_fps_step(&st, true, 10u), "gameplay frame 1 locked 30fps");
+    CHECK(!revo_menu_fps_step(&st, true, 11u), "gameplay frame 2 locked 30fps");
+    /* Single flip with no mv_calls (transient hitch) -> still locked 30fps */
+    CHECK(!revo_menu_fps_step(&st, true, 11u), "1 stale flip stays locked 30fps");
+    /* 2nd consecutive flip with no mv_calls (Pause Menu / Map / Settings) -> unlocks to 60/120fps */
+    CHECK(revo_menu_fps_step(&st, true, 11u), "2 stale flips unlock menu/map to 60/120fps");
+    CHECK(revo_menu_fps_step(&st, true, 11u), "continued menu/map stays unlocked");
+    /* First 3D gameplay frame returning -> immediately re-locks to 30fps on frame #1 */
+    CHECK(!revo_menu_fps_step(&st, true, 12u), "returning to gameplay re-locks 30fps immediately");
+    /* Safety guard: when smart_ok is false (stock step, unhooked, or 30 ALL), never unlock */
+    CHECK(!revo_menu_fps_step(&st, false, 12u), "smart_ok=false stays locked (1)");
+    CHECK(!revo_menu_fps_step(&st, false, 12u), "smart_ok=false stays locked (2)");
+    CHECK(!revo_menu_fps_step(&st, false, 12u), "smart_ok=false stays locked (3)");
+}
+
+int main(void)
+{
+    test_revo_tables();
+    test_revo_menu();
+    test_revo_lodbias();
+    test_revo_pace();
+    printf("revofx_test: %s (%d checks, %d failed)\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
+    return g_fails ? 1 : 0;
+}

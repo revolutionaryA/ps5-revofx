@@ -26,11 +26,29 @@ O=/tmp/g6mod/lsfg; rm -rf "$O"; mkdir -p "$O"
 CFLAGS="-std=c++20 -O2 -march=znver2 -msse4.1 -mavx2 -mno-vzeroupper -fno-exceptions -fPIC -fvisibility=hidden \
   -ffunction-sections -fdata-sections -DORBIS_VULKAN -I$VULKAN_INC -I$LSFG_DIR -I$HERE/vkloader"
 
-echo "=== compile LSFG sources ==="
-for f in lossless_dll lsfg_alpha lsfg_backend lsfg_beta lsfg_chain lsfg_common lsfg_delta lsfg_gamma \
-         lsfg_generate lsfg_mipmaps lsfg_shaders lsfg_translate lsfg_vk; do
-  sh "$CC" $CFLAGS -c "$LSFG_DIR/$f.cpp" -o "$O/$f.o" 2>&1 | grep -v 'no version' || true
-done
+REVO_STRIP_LSFG=0
+if [ -f "$HERE/lsfg_stub.cpp" ] && [ -f "$HERE/g6_build_config.h" ] &&
+   grep -q '^#define REVO_QUALITY_ONLY 1$' "$HERE/g6_build_config.h" &&
+   grep -q '^#define G6_FSR4_F4 1$' "$HERE/g6_build_config.h" &&
+   grep -q '^#define G6_FSR4_FG 0$' "$HERE/g6_build_config.h" &&
+   grep -q '^#define G6_FSR4_LSFG 0$' "$HERE/g6_build_config.h" &&
+   grep -q '^#define G6_ZEROCOPY 0$' "$HERE/g6_build_config.h"; then
+  REVO_STRIP_LSFG=1
+fi
+
+if [ "$REVO_STRIP_LSFG" = 1 ]; then
+  echo "=== RevoFX: stripping 13 unused LSFG sources (compiling lsfg_stub.cpp) ==="
+  sh "$CC" $CFLAGS -c "$HERE/lsfg_stub.cpp" -o "$O/lsfg_stub.o" 2>&1 | grep -v 'no version' || true
+  LSFG_OBJS=("$O/lsfg_stub.o")
+else
+  echo "=== compile LSFG sources ==="
+  LSFG_OBJS=()
+  for f in lossless_dll lsfg_alpha lsfg_backend lsfg_beta lsfg_chain lsfg_common lsfg_delta lsfg_gamma \
+           lsfg_generate lsfg_mipmaps lsfg_shaders lsfg_translate lsfg_vk; do
+    sh "$CC" $CFLAGS -c "$LSFG_DIR/$f.cpp" -o "$O/$f.o" 2>&1 | grep -v 'no version' || true
+    LSFG_OBJS+=("$O/$f.o")
+  done
+fi
 
 echo "=== compile VKLoader + VMA ==="
 sh "$CC" $CFLAGS -c "$HERE/vkloader/VKLoader.cpp" -o "$O/VKLoader.o" 2>&1 | grep -v 'no version' || true
@@ -99,9 +117,7 @@ STUBS=$(find "$STUB_DIR" -maxdepth 1 -name '*.so' ! -name 'libScePosixForWebKit.
   --version-script "$MAP" -e module_start --no-dynamic-linker \
   -o "$O/llvm-pie.elf" \
   "$O/emutls_simple.o" "$O/lsfg_test.o" "$O/heap.o" "$O/VKLoader.o" "$O/vk_mem_alloc.o" "$O/app_crt.o" "$O/app_cpp_runtime.o" \
-  "$O"/lossless_dll.o "$O"/lsfg_alpha.o "$O"/lsfg_backend.o "$O"/lsfg_beta.o "$O"/lsfg_chain.o \
-  "$O"/lsfg_common.o "$O"/lsfg_delta.o "$O"/lsfg_gamma.o "$O"/lsfg_generate.o "$O"/lsfg_mipmaps.o \
-  "$O"/lsfg_shaders.o "$O"/lsfg_translate.o "$O"/lsfg_vk.o \
+  "${LSFG_OBJS[@]}" \
   "$VK/lib/mesa-util/u_thread.o" "$VK/lib/mesa-util/anon_file.o" "$VK/lib/mesa-util/os_file.o" \
   --whole-archive \
   "$O/driver/libps5vk.ps5.a" "$VK/lib/libvk_runtime.ps5.a" \

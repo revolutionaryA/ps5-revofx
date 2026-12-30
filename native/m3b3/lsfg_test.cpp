@@ -374,6 +374,7 @@ static inline uint64_t game_buf(uint32_t i)
     return ((volatile struct reg_shared *)REG_STRUCT_ADDR)->game_bufs[i & 1u];
 }
 static uint64_t g_our_bufs[4] = {0, 0, 0, 0};
+static uint32_t g_our_count = 4;
 static uint64_t g_our_start = 2;
 static uint64_t g_buf_bytes = BUF_BYTES_EXPECTED;
 static bool g_loop_ready = false;
@@ -1860,6 +1861,19 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
             pthread_join(th, nullptr);
             lsfg_mark(82);
         }
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY && G6_FSR4_F4 && !G6_FSR4_F1
+        /* RevoFX memory optimization: free the 32 MiB test_worker stack immediately so heap.cpp recycles it for
+         * ps5vk's 32 MiB shader compiler stack (eliminating a permanent 32 MiB direct-memory leak), and size the
+         * compiler arena to 48 MiB instead of 80 MiB (LSFG/MOTION pipelines are stripped; FSR4 peaks ~29 MiB).
+         * Total direct memory recovered on PS5 Slim: +64 MiB. */
+        if (stk)
+            free(stk), stk = nullptr;
+        {
+            void *big = malloc(48u * 1024u * 1024u);
+            if (big)
+                lsfg_heap_arena(big, 48u * 1024u * 1024u);
+        }
+#else
         /* 2026-12-02: the test is over and nothing else ever used this block (it was not freed either: the driver's
          * own 32 MiB compile stacks then found no room in the heap's chunk on 13.00). It becomes the heap's arena
          * for small blocks while shaders are compiled (heap.cpp, lsfg_heap_scope). */
@@ -1885,6 +1899,7 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
 #endif
         if (stk)
             lsfg_heap_arena(stk, 32u * 1024u * 1024u);
+#endif
     }
 
     /* 1. load the driver's global vk* functions, then create the instance */
@@ -2290,8 +2305,15 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
             }
             usleep(500000);
         }
+        g_our_count = 0;
         for (int i = 0; i < 4; i++)
+        {
             g_our_bufs[i] = reg->buf_virt[i];
+            if (g_our_bufs[i])
+                g_our_count++;
+        }
+        if (g_our_count == 0)
+            g_our_count = 4;
         g_our_start = reg->our_start;
         g_buf_bytes = reg->buf_bytes;
         g_reg_handle = (int32_t)reg->last[0]; /* handle, set, start, count, attr of the game's call */
@@ -2460,7 +2482,7 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
 #if G6_MVVIEW
         mvview_init(device, allocator); /* the motion-vector view (mvview.inc, inline loop only) */
 #endif
-#if G6_MVFG
+#if G6_MVFG && (!defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY)
         /* motion-vector frame generation (mvfg.inc), the default unless /data/viceFx/ps5-fg-lsfg. Its pipelines are built on
          * the frame worker's 8 MiB stack, not on this thread's (worker_run, loop_label_inline.inc) */
         {
@@ -2494,7 +2516,7 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
 #if G6_FSR3
         fsr3_defer(device, allocator); /* FSR 3.1 (fsr3.inc): built on the worker when first selected, not here */
 #endif
-#if G6_MVFG
+#if G6_MVFG && (!defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY)
         post_rcas_defer(device, allocator); /* RCAS + color (post_rcas.inc): built when first switched on */
 #endif
 #if G6_FSR4_F4

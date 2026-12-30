@@ -43,7 +43,9 @@
 #include "alloc_shared.h"
 #include "game_build.h" /* the game builds known; GB(address of 01.002.001) = its place in the running one */
 #include "proc_write.h"
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
 #include "lsfg_cache.h" /* LSFG 3.3 (12-21): the player's DXBC-only Lossless.dll -> a SPIR-V cache (native/dxbc2spv) */
+#endif
 
 int m2inj_main(void);
 extern int m2inj_wait_launch_s; /* m2inj.c: seconds to wait for the launch, < 0 = no limit */
@@ -703,7 +705,7 @@ static int switch_is_normal(const char *sw) {
                                        "m2inj.txt",   "pad.txt",      "preset-list.txt", "xml-list.txt", "uimask-ok.txt",
                                        "profile.txt", "preset-auto", "quiet",
                                        "status.txt",  "status.txt.tmp", /* the FG status file for overlays */
-                                       "lang-zh",     "lang"}; /* the menu's Language row, its pack's folder (langpack.inc) */
+                                       "lang-zh",     "lang", "lodbias-game"}; /* Language row & RevoFX LOD fallback */
     static const char *const START[] = {"flow", "patch-", "xml-", "vp-", "profile-"}; /* vp-: VI-Patch picks, its files */
     for (size_t i = 0; i < sizeof(FG_SETTINGS) / sizeof(FG_SETTINGS[0]); i++)
         if (!strcmp(sw, FG_SETTINGS[i]))
@@ -830,13 +832,14 @@ int main(void) {
     langpack_write();
     em_mark("report_switches");
     report_switches();
-#if ONE_TESTER
+#if ONE_TESTER && (!defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY)
     em_mark("tester_dll_ok");
     if (!tester_dll_ok()) {
         out("ps5-fg: done\n");
         return 1;
     }
 #endif
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     em_mark("lsfg_cache");
     {
         /* Lossless Scaling 3.3.0.0's Lossless.dll has LSFG's shaders as DXBC only: translated here once per DLL into
@@ -848,6 +851,7 @@ int main(void) {
             out("LSFG: %s%s\n", msg, rc < 0 ? " - LSFG will not start with this DLL" : "");
         }
     }
+#endif
     em_mark("find_game");
     if (find_game() > 0) {
         out("the game is already running. Close it first, send this again, then launch it (the extra display buffers can "
@@ -1005,7 +1009,11 @@ int main(void) {
         }
     }
     watch_registrations(pid, base, "before the module load");
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    step("RevoFX (FSR4 30fps) is loading.\nIt takes up to a minute. Keep playing, do not close the game.");
+#else
     step("Frame generation is loading.\nIt takes up to a minute. Keep playing, do not close the game.");
+#endif
 #if !ONE_60
     (void)unlink(TR_THUNK_FILE); /* the Trainer: the module writes its tick's addresses anew (trainer.inc) */
     (void)unlink(LK_THUNK_FILE); /* the look tick: the same (lookhook.inc) */
@@ -1029,7 +1037,11 @@ int main(void) {
     else if (r != 0)
         out("The module was not started (see the module: lines above): frame generation is not running.\n");
     if (r != 0 && r != 5)
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        step("RevoFX did not start.\nClose the game and try again; the log in /data/viceFx/ps5-framegen-logs says why.");
+#else
         step("Frame generation did not start.\nClose the game and try again; the log in /data/viceFx/ps5-framegen-logs says why.");
+#endif
 #if !ONE_60 /* the 30->60 module has no overlay */
     if (r == 0 || r == 5)
         sensors_start(pid);

@@ -18,18 +18,25 @@ enum
     F4V_WANT_GEN = 2   /* /data/viceFx/ps5-fg-shot-gen */
 };
 
-static inline uint32_t f4v_next_buf(uint32_t *rr, int pin, uint64_t *skips)
+static inline uint32_t f4v_next_buf_n(uint32_t *rr, uint32_t nbuf, int pin, uint64_t *skips)
 {
-    uint32_t b = *rr;
-    *rr = (*rr + 1u) & 3u;
-    if (pin >= 0 && pin <= 3 && b == (uint32_t)pin)
+    if (nbuf == 0u || nbuf > 4u)
+        nbuf = 4u;
+    uint32_t b = *rr % nbuf;
+    *rr = (b + 1u) % nbuf;
+    if (nbuf > 1u && pin >= 0 && (uint32_t)pin < nbuf && b == (uint32_t)pin)
     {
-        b = *rr;
-        *rr = (*rr + 1u) & 3u;
+        b = *rr % nbuf;
+        *rr = (b + 1u) % nbuf;
         if (skips)
             (*skips)++;
     }
     return b;
+}
+
+static inline uint32_t f4v_next_buf(uint32_t *rr, int pin, uint64_t *skips)
+{
+    return f4v_next_buf_n(rr, 4u, pin, skips);
 }
 
 static inline bool f4v_kind_ok(int want, int kind)
