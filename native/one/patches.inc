@@ -49,6 +49,10 @@ static int gp_revo_fixed30(void) {
     struct stat st;
     return stat("/data/viceFx/ps5-fg-revo-fixed30", &st) == 0;
 }
+static int gp_revo_vig_on(void) {
+    struct stat st;
+    return stat("/data/viceFx/ps5-fg-revo-vig-on", &st) == 0;
+}
 #endif
 
 #define GP_BASE 0x400000u /* the XML's addresses are the eboot's at its usual base */
@@ -201,7 +205,7 @@ static int gp_fov100_wanted(void) {
  * Native motion blur, depth of field and lens flares stay ON by default for smooth, authentic 30fps presentation. */
 static int gp_is_builtin(const char *id) {
 #if REVO_QUALITY_ONLY
-    return strcmp(id, "novignette") == 0 || strcmp(id, "nodarkedges") == 0;
+    return strcmp(id, "novignette") == 0 || strcmp(id, "nodarkedges") == 0 || strcmp(id, "weather") == 0;
 #else
     return strcmp(id, "noblur") == 0 || strcmp(id, "novignette") == 0 || strcmp(id, "nodarkedges") == 0 ||
            strcmp(id, "nodof") == 0 || strcmp(id, "nolensflare") == 0;
@@ -651,6 +655,32 @@ int one_patch_game(int pid) {
         }
 #endif
         if (gp_is_builtin(id)) {
+#if REVO_QUALITY_ONLY
+            /* RevoFX V2.1: single-source-of-truth opt-out for vignette/dark edges (revo-vig-on) and weather. */
+            if (strcmp(id, "novignette") == 0 || strcmp(id, "nodarkedges") == 0) {
+                if (gp_revo_vig_on() || gp_on("novignette-off") || gp_on("nodarkedges-off")) {
+                    if (!said)
+                        out("game patches: \"%s\" off (Vignette set to GAME)\n", GP_NOW[i].name);
+                    want[i] = 0;
+                } else if (!want[i]) {
+                    want[i] = 1;
+                    if (!said)
+                        out("game patches: \"%s\" on by default (/data/viceFx/ps5-fg-revo-vig-on restores original)\n",
+                            GP_NOW[i].name);
+                }
+            } else if (strcmp(id, "weather") == 0) {
+                if (gp_on("weather-off")) {
+                    if (!said)
+                        out("game patches: \"%s\" off (/data/viceFx/ps5-fg-patch-weather-off)\n", GP_NOW[i].name);
+                    want[i] = 0;
+                } else if (!want[i]) {
+                    want[i] = 1;
+                    if (!said)
+                        out("game patches: \"%s\" on by default (/data/viceFx/ps5-fg-patch-weather-off turns it off)\n",
+                            GP_NOW[i].name);
+                }
+            }
+#else
             char off[32];
             snprintf(off, sizeof(off), "%s-off", id);
             if (gp_on(off)) {
@@ -663,6 +693,7 @@ int one_patch_game(int pid) {
                     out("game patches: \"%s\" on by default (/data/viceFx/ps5-fg-patch-%s turns it off)\n",
                         GP_NOW[i].name, off);
             }
+#endif
         }
         /* the close game fix: on unless /data/viceFx/ps5-fg-patch-closefix-off (no menu row since v0.7 - it only fixes
          * the hang / CE-108255-1 when the game is closed from the PS menu after loading a save) */

@@ -342,9 +342,9 @@ static void ul_start_native(void)
     if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL))
         return;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    /* RevoFX pure 30fps ultra-quality: keep upscaler/resolution choices across restarts by default, and on a fresh
-     * install enable FSR 4.1.2 (FSR4 FULL) + Texture detail AUTO so the first launch immediately renders 1440p Native AA
-     * with FSR 4.1.2 (or 4K if already selected). /data/viceFx/ps5-fg-revo-noinit opts out of first-boot defaults. */
+    /* RevoFX V2.1 (A5): keep upscaler/resolution choices across restarts is LOCKED ON by default.
+     * Only the emergency WebUI flag /data/viceFx/ps5-fg-upscale-reset clears them back to defaults.
+     * On first boot enable FSR 4.1.2 Full + SKIP TAA + Texture detail AUTO. */
     if (!sw_on("/data/viceFx/ps5-fg-revo-init-done") && !sw_on("/data/viceFx/ps5-fg-revo-noinit"))
     {
         sw_set(UL_FLAG_KEEP, true);
@@ -354,7 +354,16 @@ static void ul_start_native(void)
         sw_set("/data/viceFx/ps5-fg-fsr4-skip-taa", true);
         sw_set("/data/viceFx/ps5-fg-lodbias-auto", true);
         sw_set("/data/viceFx/ps5-fg-revo-init-done", true);
-        flog(UL_LOG, "upscale: RevoFX first launch -> FSR 4.1.2 (FSR4 FULL), Game TAA under FSR4 SKIP, Keep after restart ON, Texture detail AUTO\n");
+        flog(UL_LOG, "upscale: RevoFX V2.1 first launch -> FSR 4.1.2 (FSR4 FULL), SKIP TAA locked ON, Keep ON, Texture detail AUTO\n");
+    }
+    const bool revo_keep = !sw_on("/data/viceFx/ps5-fg-upscale-reset");
+    sw_set(UL_FLAG_KEEP, revo_keep);
+    if (revo_keep)
+    {
+        flog(UL_LOG, "upscale: RevoFX Keep ON (locked): Upscaler %s, output %s, render %s from the last session\n",
+             sw_on(UL_FLAG_TAA) ? "GAME TAA" : "OFF", sw_on(UL_FLAG_OUT4K) ? "4K" : "1440p",
+             sw_on(UL_FLAG_720) ? "720" : sw_on(UL_FLAG_1080) ? "1080" : "as launched");
+        return;
     }
 #endif
     if (sw_on(UL_FLAG_KEEP)) /* Keep after restart: the picks stay; ul_poll takes them once the renderer is up */

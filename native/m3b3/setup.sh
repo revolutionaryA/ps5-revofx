@@ -161,8 +161,8 @@ echo "#define G6_FSR4_FG $G6_FSR4_FG" >> /tmp/g6_build_config.h  # F4i: MOTION x
 echo "#define G6_FSR4_LSFG $G6_FSR4_LSFG" >> /tmp/g6_build_config.h  # F4t: LSFG beside FSR4 (above)
 echo "#define REVO_QUALITY_ONLY $REVO_QUALITY_ONLY" >> /tmp/g6_build_config.h  # RevoFX pure 30fps ultra-quality mode
 if [ "${G6_FSR4_F4:-0}" = 1 ]; then
-  if [ "${G6_FSR4_F1:-0}" = 1 ] || [ "$G6_MVVIEW" != 1 ] || [ "$G6_MVFG" != 1 ]; then
-    echo "setup.sh: G6_FSR4_F4=1 is the full module (G6_MVFG=1, the inline loop), without G6_FSR4_F1" >&2
+  if [ "${G6_FSR4_F1:-0}" = 1 ] || [ "$G6_MVVIEW" != 1 ] || { [ "$REVO_QUALITY_ONLY" != 1 ] && [ "$G6_MVFG" != 1 ]; }; then
+    echo "setup.sh: G6_FSR4_F4=1 requires G6_MVVIEW=1 (and G6_MVFG=1 outside REVO_QUALITY_ONLY), without G6_FSR4_F1" >&2
     exit 1
   fi
   if [ ! -f "$M3/fsr4/fsr4_f4_data.h" ]; then
@@ -170,19 +170,21 @@ if [ "${G6_FSR4_F4:-0}" = 1 ]; then
     exit 1
   fi
   cp "$M3/fsr4/fsr4_f4.inc" /tmp/fsr4_f4.inc
-  cp "$M3/fsr4/fsr4_f4k.inc" /tmp/fsr4_f4k.inc  # F4k: the comparison capture, included after fsr4_f4.inc
-  cp "$M3/fsr4/fsr4_f4s.inc" /tmp/fsr4_f4s.inc  # F4s: FSR3 beside FSR4 (dry) + the FG block's timestamps, after fsr4_f4k.inc
   cp "$M3/fsr4/fsr4_f4_pm4.h" /tmp/fsr4_f4_pm4.h  # F4h: the PM4 walk of the game's upscaler words (host-tested)
   cp "$M3/fsr4/fsr4_rstat.inc" /tmp/fsr4_rstat.inc  # the OnionHEN overlay's DRAWS / GPU TIME, after fsr4_f4s.inc
-  cp "$M3/fsr4/fsr4_f4v.inc" /tmp/fsr4_f4v.inc  # F4v: the remote screenshot (the display buffer just flipped), after fsr4_rstat.inc
   cp "$M3/fsr4/f4v_pick.h" /tmp/f4v_pick.h  # ... take_buffer's skip of the pinned buffer (host-tested)
   cp "$M3/fsr4/f5_pick.h" /tmp/f5_pick.h  # F5: Frame gen's memory tier beside FSR4, the generated frames a block carries (host-tested)
   cp "$M3/fsr4/f4o_pick.h" /tmp/f4o_pick.h  # F4o: one generator at a time - free the one the row left, then build (host-tested)
-  cp "$M3/gfxset.inc" /tmp/gfxset.inc  # F4z: the game's graphics settings (the payload's probe) + A/B records, after fsr4_f4v.inc
   cp "$M3/gfxset_rows.h" /tmp/gfxset_rows.h  # ... its 108 rows (native/tools/gen_gfxset.py)
   cp "$M3/fsr4/rstat_pm4.h" /tmp/rstat_pm4.h  # ... the frame's chain walk (host-tested)
   cp "$M3/fsr4/rstat_gpu.h" /tmp/rstat_gpu.h  # ... GPU TIME from the timestamps, the status keys (host-tested)
   cp "$M3/fsr4/fsr4_f4_data.h" /tmp/fsr4_f4_data.h
+  if [ "$REVO_QUALITY_ONLY" != 1 ]; then
+    cp "$M3/fsr4/fsr4_f4k.inc" /tmp/fsr4_f4k.inc  # F4k: the comparison capture, included after fsr4_f4.inc
+    cp "$M3/fsr4/fsr4_f4s.inc" /tmp/fsr4_f4s.inc  # F4s: FSR3 beside FSR4 (dry) + the FG block's timestamps, after fsr4_f4k.inc
+    cp "$M3/fsr4/fsr4_f4v.inc" /tmp/fsr4_f4v.inc  # F4v: the remote screenshot (the display buffer just flipped), after fsr4_rstat.inc
+    cp "$M3/gfxset.inc" /tmp/gfxset.inc  # F4z: the game's graphics settings (the payload's probe) + A/B records, after fsr4_f4v.inc
+  fi
   if [ "$G6_FSR4_LSFG" = 1 ]; then
     cp "$M3/fsr4/fsr4_f4t.inc" /tmp/fsr4_f4t.inc  # F4t: LSFG beside FSR4, after fsr4_f4s.inc
     cp "$M3/fsr4/f4t_pick.h" /tmp/f4t_pick.h  # ... its rules (host-tested)
@@ -199,7 +201,9 @@ if [ "${G6_FSR4_F1:-0}" = 1 ]; then
   cp "$M3/fsr4/fsr4_f1_data.h" /tmp/fsr4_f1_data.h
   cp "$M3/fsr4/fsr4_f2.inc" /tmp/fsr4_f2.inc  # F2/F3, included by fsr4_f1.inc
 fi
-cp "$M3/mvfg.inc" /tmp/mvfg.inc           # motion-vector frame generation (included only with G6_MVFG=1)
+if [ "$REVO_QUALITY_ONLY" != 1 ]; then
+  cp "$M3/mvfg.inc" /tmp/mvfg.inc           # motion-vector frame generation (included only with G6_MVFG=1)
+fi
 if [ "$G6_FSR3" = 1 ]; then
   # F4s (G6_FSR4_FG=1): the passes for a 960x540 vector field, fsr3_spv_f4s.h (gen_fsr3_spv_h.sh with FSR3_MW=960
   # FSR3_MH=540 FSR3_SRW=1920 FSR3_SRH=1080 FSR3_OUT=fsr3_spv_f4s.h), go in as fsr3_spv.h - as mvfg_spv_f4i.h below
@@ -227,8 +231,10 @@ cp "$M3/menu_font.h" /tmp/menu_font.h     # its text (gen_menu_font.py from Deja
 cp "$M3/menu_lang.h" /tmp/menu_lang.h     # the Language row: a language pack's words and glyphs (menu_draw.h; host-tested)
 cp "$M3/menu_key.h" /tmp/menu_key.h       # the Menu button row: the shortcut's values and pad logic (menu_draw.h; host-tested)
 cp "$M3/menu_tr.h" /tmp/menu_tr.h         # the Trainer page's rows (menu_draw.h)
-cp "$M3/menu_tr.inc" /tmp/menu_tr.inc     # its pad and values (menu.inc)
-cp "$M3/trainer.inc" /tmp/trainer.inc     # the Trainer: clock words, script tick, natives (menu.inc)
+if [ "$REVO_QUALITY_ONLY" != 1 ]; then
+  cp "$M3/menu_tr.inc" /tmp/menu_tr.inc     # its pad and values (menu.inc)
+  cp "$M3/trainer.inc" /tmp/trainer.inc     # the Trainer: clock words, script tick, natives (menu.inc)
+fi
 cp "$M3/menu_lk.h" /tmp/menu_lk.h         # the LOOK & WORLD page's rows (menu_draw.h; ViceTuner port)
 cp "$M3/wf_menu.h" /tmp/wf_menu.h         # the WINDYFILM page's rows (menu_draw.h; host-tested)
 cp "$M3/wf_words.h" /tmp/wf_words.h       # ... their value names in the PC's words (wf_menu.h, stab.inc; PCTAB P2)
@@ -284,7 +290,9 @@ cp "$NATIVE/one/trainer_rows.h" /tmp/trainer_rows.h   # the Trainer's addresses 
 cp "$NATIVE/one/trainer_holds.h" /tmp/trainer_holds.h # round 2: the holds planner (menu_tr.h, trainer.inc; host-tested)
 cp "$M3/stab.h" /tmp/stab.h               # the settings tab's rows, labels, values, sync rule (host-tested)
 cp "$M3/lk_words.h" /tmp/lk_words.h       # ... its ViceTuner page's grids and words (stab.h; VPVT 5, host-tested)
-cp "$M3/stab.inc" /tmp/stab.inc           # ... its entries, glue and poll (after menu.inc)
+if [ "$REVO_QUALITY_ONLY" != 1 ]; then
+  cp "$M3/stab.inc" /tmp/stab.inc           # ... its entries, glue and poll (after menu.inc)
+fi
 cp "$NATIVE/one/stab_rows.h" /tmp/stab_rows.h # ... its sites and handshake, shared with the payload
 # F4z2: the Series S rows and the own-choices file, shared with the payload (native/one): flat beside menu_draw.h and
 # gfxset.inc, which take "../one/..." in the tree and the flat name here (__has_include)
@@ -298,19 +306,40 @@ cp "$NATIVE/one/fan_switch.h" /tmp/fan_switch.h   # F5f: the Fan row's values an
 cp "$NATIVE/one/vipatch_rows.h" /tmp/vipatch_rows.h
 cp "$NATIVE/one/vp_room.h" /tmp/vp_room.h
 cp "$NATIVE/one/cave_layout.h" /tmp/cave_layout.h
-# mvfg_spv.h must be compiled from the mvfg.comp in the tree (2b0249f changed the shader without regenerating it, so
-# its builds kept running the older resolve): refuse a stale header instead of building with it
-mvfg_want=$(tr -d '\r' < "$M3/mvfg.comp" | (sha256sum 2>/dev/null || shasum -a 256) | cut -c1-16)
-# F4i (G6_FSR4_FG=1): the passes at a 1920x1080 ring, mvfg_spv_f4i.h (gen_mvfg_spv_h.sh with MVFG_RW=1920 MVFG_RH=1080
-# MVFG_OUT=mvfg_spv_f4i.h), go in as mvfg_spv.h
-mvfg_hdr=mvfg_spv.h
-if [ "$G6_FSR4_FG" = 1 ]; then
-  mvfg_hdr=mvfg_spv_f4i.h
-fi
-mvfg_have=$(sed -n 's/^#define MVFG_SRC_HASH "\([0-9a-f]*\)".*/\1/p' "$M3/$mvfg_hdr")
-if [ "$mvfg_have" != "$mvfg_want" ]; then
-  echo "FAIL: $mvfg_hdr is stale (built from mvfg.comp ${mvfg_have:-unknown}, the tree has $mvfg_want): run native/m3b3/gen_mvfg_spv_h.sh" >&2
-  exit 1
+if [ "$G6_MVFG" = 1 ]; then
+  # mvfg_spv.h must be compiled from the mvfg.comp in the tree (2b0249f changed the shader without regenerating it, so
+  # its builds kept running the older resolve): refuse a stale header instead of building with it
+  mvfg_want=$(tr -d '\r' < "$M3/mvfg.comp" | (sha256sum 2>/dev/null || shasum -a 256) | cut -c1-16)
+  # F4i (G6_FSR4_FG=1): the passes at a 1920x1080 ring, mvfg_spv_f4i.h (gen_mvfg_spv_h.sh with MVFG_RW=1920 MVFG_RH=1080
+  # MVFG_OUT=mvfg_spv_f4i.h), go in as mvfg_spv.h
+  mvfg_hdr=mvfg_spv.h
+  if [ "$G6_FSR4_FG" = 1 ]; then
+    mvfg_hdr=mvfg_spv_f4i.h
+  fi
+  mvfg_have=$(sed -n 's/^#define MVFG_SRC_HASH "\([0-9a-f]*\)".*/\1/p' "$M3/$mvfg_hdr")
+  if [ "$mvfg_have" != "$mvfg_want" ]; then
+    echo "FAIL: $mvfg_hdr is stale (built from mvfg.comp ${mvfg_have:-unknown}, the tree has $mvfg_want): run native/m3b3/gen_mvfg_spv_h.sh" >&2
+    exit 1
+  fi
+  cp "$M3/lsfg_hdr.inc" /tmp/lsfg_hdr.inc   # LSFG with 10-bit display buffers (opt-in, included with mvfg.inc)
+  post_want=$(tr -d '\r' < "$M3/post_rcas.comp" | (sha256sum 2>/dev/null || shasum -a 256) | cut -c1-16)
+  post_have=$(sed -n 's/^#define POST_SRC_HASH "\([0-9a-f]*\)".*/\1/p' "$M3/post_spv.h")
+  if [ "$post_have" != "$post_want" ]; then
+    echo "FAIL: post_spv.h is stale (built from post_rcas.comp ${post_have:-unknown}, the tree has $post_want): run native/m3b3/gen_post_spv_h.sh" >&2
+    exit 1
+  fi
+  cp "$M3/post_rcas.inc" /tmp/post_rcas.inc
+  cp "$M3/post_spv.h" /tmp/post_spv.h
+  cp "$M3/$mvfg_hdr" /tmp/mvfg_spv.h       # its passes (gen_mvfg_spv_h.sh from mvfg.comp; F4i: the 1920x1080 ring's)
+  # F6g: the copy into P in its own pipeline (fg_copy.comp -> fg_copy_spv.h, mvfg.inc f4q_copy_build): refused stale, as
+  # the other headers
+  fgc_want=$(tr -d '\r' < "$M3/fg_copy.comp" | (sha256sum 2>/dev/null || shasum -a 256) | cut -c1-16)
+  fgc_have=$(sed -n 's/^#define FG_COPY_SRC_HASH "\([0-9a-f]*\)".*/\1/p' "$M3/fg_copy_spv.h")
+  if [ "$fgc_have" != "$fgc_want" ]; then
+    echo "FAIL: fg_copy_spv.h is stale (built from fg_copy.comp ${fgc_have:-unknown}, the tree has $fgc_want): run native/m3b3/gen_fg_copy_spv_h.sh" >&2
+    exit 1
+  fi
+  cp "$M3/fg_copy_spv.h" /tmp/fg_copy_spv.h
 fi
 # the same guard for mvview_spv.h (both of its sources, in this order, no separator), so editing mvview.comp
 # or mvcalib.comp without regenerating cannot silently ship the old shader
@@ -320,34 +349,15 @@ if [ "$mvview_have" != "$mvview_want" ]; then
   echo "FAIL: mvview_spv.h is stale (built from mvview.comp + mvcalib.comp ${mvview_have:-unknown}, the tree has $mvview_want): run native/m3b3/gen_mvview_spv_h.sh" >&2
   exit 1
 fi
-cp "$M3/lsfg_hdr.inc" /tmp/lsfg_hdr.inc   # LSFG with 10-bit display buffers (opt-in, included with mvfg.inc)
-if [ "$G6_MVFG" = 1 ]; then
-  post_want=$(tr -d '\r' < "$M3/post_rcas.comp" | (sha256sum 2>/dev/null || shasum -a 256) | cut -c1-16)
-  post_have=$(sed -n 's/^#define POST_SRC_HASH "\([0-9a-f]*\)".*/\1/p' "$M3/post_spv.h")
-  if [ "$post_have" != "$post_want" ]; then
-    echo "FAIL: post_spv.h is stale (built from post_rcas.comp ${post_have:-unknown}, the tree has $post_want): run native/m3b3/gen_post_spv_h.sh" >&2
-    exit 1
-  fi
-  cp "$M3/post_rcas.inc" /tmp/post_rcas.inc
-  cp "$M3/post_spv.h" /tmp/post_spv.h
-fi
 cp "$M3/padhook.inc" /tmp/padhook.inc     # remote camera control for unattended testing (final-1160)
 cp "$M3/antilag.inc" /tmp/antilag.inc     # Anti-Lag 2 / Reflex-style pre-input pacer (/data/viceFx/ps5-fg-antilag)
 cp "$M3/native_pace.h" /tmp/native_pace.h # I6: native pacing's pure pieces (the inline loop; tests/native_pace_test.cpp)
 cp "$M3/revo_pace.h" /tmp/revo_pace.h     # RevoFX: smart 30fps gameplay / 60-120fps menu & map state machine (host-tested)
 cp "$M3/revo_antilag.h" /tmp/revo_antilag.h # RevoFX V1.1: passive zero-polling GPU completion tracking (host-tested)
 cp "$M3/revo_hitch.h" /tmp/revo_hitch.h   # RevoFX V1.1: 30fps frame-time hitch attribution ring buffer (host-tested)
+cp "$M3/revo_hdr_detect.h" /tmp/revo_hdr_detect.h # RevoFX V2.1: standalone HDR10/SDR display detector (host-tested)
+cp "$M3/revo_menu_v2.h" /tmp/revo_menu_v2.h       # RevoFX V2.1: minimal 2-page single-source-of-truth defs (host-tested)
 cp "$M3/fg_down.h" /tmp/fg_down.h         # option C: MOTION's size gate + pass 0's downsample math (tests/fg_down_test.cpp)
-cp "$M3/$mvfg_hdr" /tmp/mvfg_spv.h       # its passes (gen_mvfg_spv_h.sh from mvfg.comp; F4i: the 1920x1080 ring's)
-# F6g: the copy into P in its own pipeline (fg_copy.comp -> fg_copy_spv.h, mvfg.inc f4q_copy_build): refused stale, as
-# the other headers
-fgc_want=$(tr -d '\r' < "$M3/fg_copy.comp" | (sha256sum 2>/dev/null || shasum -a 256) | cut -c1-16)
-fgc_have=$(sed -n 's/^#define FG_COPY_SRC_HASH "\([0-9a-f]*\)".*/\1/p' "$M3/fg_copy_spv.h")
-if [ "$fgc_have" != "$fgc_want" ]; then
-  echo "FAIL: fg_copy_spv.h is stale (built from fg_copy.comp ${fgc_have:-unknown}, the tree has $fgc_want): run native/m3b3/gen_fg_copy_spv_h.sh" >&2
-  exit 1
-fi
-cp "$M3/fg_copy_spv.h" /tmp/fg_copy_spv.h
 cp "$M3/mvview.inc" /tmp/mvview.inc       # the motion-vector view (included only with G6_MVVIEW=1)
 cp "$M3/upscale_live.inc" /tmp/upscale_live.inc # the live render resolution (included by mvview.inc)
 cp "$M3/volres.h" /tmp/volres.h           # ... issue #16's rule: Unclamped below a 1440p render (tests/volres_test.cpp)
@@ -357,7 +367,9 @@ cp "$M3/dcbprobe.inc" /tmp/dcbprobe.inc   # one-shot frame command-buffer dump (
 cp "$M3/thunt.inc" /tmp/thunt.inc         # probe 12: the game's memory searched for descriptor words (dcbprobe.inc)
 cp "$M3/cgprobe.inc" /tmp/cgprobe.inc     # probe cgp1: the glossy-car probe, log only (/data/viceFx/ps5-fg-cgprobe; dcbprobe.inc)
 cp "$M3/cgp_scan.h" /tmp/cgp_scan.h       # ... its pure scan (tests/cgp_scan_test.cpp)
-cp "$M3/cargloss.inc" /tmp/cargloss.inc   # glossy cars, route C (R3 + Up, /data/viceFx/ps5-fg-cargloss-*; loop_label_inline.inc)
+if [ "$REVO_QUALITY_ONLY" != 1 ]; then
+  cp "$M3/cargloss.inc" /tmp/cargloss.inc   # glossy cars, route C (R3 + Up, /data/viceFx/ps5-fg-cargloss-*; loop_label_inline.inc)
+fi
 cp "$M3/cargloss.h" /tmp/cargloss.h       # ... its pure part (tests/cargloss_test.cpp)
 cp "$M3/cargloss_tab.h" /tmp/cargloss_tab.h # ... the 234 vehicle programs (generated, private)
 cp "$M3/mvcalib.inc" /tmp/mvcalib.inc     # its phase-1 calibration capture (included by mvview.inc)

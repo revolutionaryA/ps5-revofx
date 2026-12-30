@@ -1091,7 +1091,7 @@ int main(void) {
     }
     watch_registrations(pid, base, "before the module load");
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    step("RevoFX V1.1.1: loading FSR4...\nZero blackout - see top-right progress card.");
+    step("RevoFX V2.1: loading FSR4...\nZero blackout - see top-right progress card.");
 #else
     step("Frame generation is loading.\nIt takes up to a minute. Keep playing, do not close the game.");
 #endif
@@ -1127,13 +1127,17 @@ int main(void) {
     if (r == 0 || r == 5)
         sensors_start(pid);
 #endif
-#if !ONE_60 /* the Trainer (test): its script tick, only with /data/viceFx/ps5-fg-trainer */
+#if !ONE_60 /* RevoFX V2.1: keep look_install (live Vignette/CA/Grain); skip trainer & stab */
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     if (r == 0 || r == 5)
         trainer_install(pid, base);
+#endif
     if (r == 0 || r == 5)
-        look_install(pid, base); /* the look tick (ViceTuner port V3): only with /data/viceFx/ps5-fg-look */
+        look_install(pid, base); /* live Vignette / CA / Film Grain on 01.003.001 (0x64b3f68) */
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     if (r == 0 || r == 5)
-        stab_install(pid, base); /* the settings tab: only with /data/viceFx/ps5-fg-stab */
+        stab_install(pid, base); /* the settings tab: deferred to V2.2 */
+#endif
 #endif
 #if !ONE_60 /* the 30->60 module has no apply hook to publish the inputs */
     if (r == 0 || r == 5)
@@ -1143,7 +1147,9 @@ int main(void) {
     for (int i = 0; i < ONE_REG_WATCH_S * 2 && proc_stopped(pid) >= 0; i++) {
         watch_registrations(pid, base, "after the module load");
 #if !ONE_60
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
         trainer_install_poll(); /* F8.5: the Trainer's jump, once the launch has settled */
+#endif
         look_install_poll();    /* and the look tick's */
 #endif
         sleep_ms(500);
@@ -1156,14 +1162,21 @@ int main(void) {
     }
     out("module loader returned %d\nps5-fg: done\n", r);
 #if !ONE_60
-    /* F8.5: the Trainer's and the look tick's jumps may still wait for the launch to settle (bounded:
-     * TR_QUIET_WAIT_S) */
+    /* F8.5: the look tick's jump may still wait for the launch to settle (bounded: TR_QUIET_WAIT_S) */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    while (look_install_pending()) {
+        look_install_poll();
+        if (look_install_pending())
+            sleep_ms(500);
+    }
+#else
     while (trainer_install_pending() || look_install_pending()) {
         trainer_install_poll();
         look_install_poll();
         if (trainer_install_pending() || look_install_pending())
             sleep_ms(500);
     }
+#endif
     sensors_finish();
 #endif
     if (m3b3c_sbx_held()) { /* issue 30: the module reads and writes through this mount until the game closes */

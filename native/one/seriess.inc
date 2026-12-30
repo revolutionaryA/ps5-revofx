@@ -64,38 +64,29 @@ struct ss_want {
     int keyx;     /* the Series X preset key test (a base PS5, not with key-s) */
 };
 static int ss_wanted_ex(int model, struct ss_want *w) {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX V2.1: 100% stock PS5 graphics — all standalone graphics presets & overrides disabled. */
+    (void)model;
+    memset(w, 0, sizeof(*w));
+    static int logged = 0;
+    if (!logged) {
+        logged = 1;
+        out("seriess: RevoFX V2.1 uses stock PS5 graphics (standalone graphics presets disabled)\n");
+    }
+    return 0;
+#else
     w->level = gp_on("seriess-low") ? 2 : gp_on("seriess") ? 1 : 0;
     w->x = !w->level && gp_on("seriesx");
-#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    /* Default to stock PS5 graphics preset (w->revo = 0 = GAME) to guarantee rock-solid 30fps on PS5 Slim while
-     * replacing TAA with FSR4. Optional upward presets (2K30 ULTRA / 4K30 MAX / EXTREME) activate only when picked. */
-    if (!w->level && !w->x) {
-        if (gp_on("revo-extreme"))
-            w->revo = 3;
-        else if (gp_on("revo-4k30"))
-            w->revo = 2;
-        else if (gp_on("revo-2k30"))
-            w->revo = 1;
-        else
-            w->revo = 0; /* Default: GAME (stock PS5 settings, locked 30fps) */
-    } else {
-        w->revo = 0;
-    }
-    w->page = 1;
-    w->full = 1;
-    w->untested = 1;
-    w->allow = 1;
-#else
     w->revo = 0;
     w->page = gp_on("gamegfx");
     w->full = w->page && gp_on("gamegfx-full");
     w->untested = w->full && ss_file_on(SS_UNTESTED_FILE);
     w->allow = model == GP_MODEL_BASE || gp_on("seriess-pro");
-#endif
     w->keyx = model == GP_MODEL_BASE && ss_file_on(SS_KEYX_FILE) && !ss_keytest_wanted();
     if (gp_on("seriess-off"))
         return 0;
     return w->level || w->x || w->revo || w->page || w->keyx;
+#endif
 }
 /* what this launch wants: 0 = nothing goes in; else 1, with the level (0..2), whether writing is allowed (a base PS5,
  * or -pro) and whether the page's own choices are read */

@@ -112,7 +112,11 @@ STUBS=$(find "$STUB_DIR" -maxdepth 1 -name '*.so' ! -name 'libScePosixForWebKit.
 # shellcheck disable=SC2086
 # LLD_EXTRA: newer lld (>= 19) keeps undefined weak symbols as dynamic imports; the module needs lld 18's behaviour
 # (they resolve to 0): pass LLD_EXTRA='-z nodynamic-undefined-weak' there.
-"$LLD" -m elf_x86_64 -pie ${LLD_EXTRA:-} -z max-page-size=0x4000 -mllvm -emulated-tls --hash-style=gnu \
+REVO_GC_FLAG=""
+if [ "$REVO_STRIP_LSFG" = 1 ]; then
+  REVO_GC_FLAG="--gc-sections"
+fi
+"$LLD" -m elf_x86_64 -pie ${REVO_GC_FLAG} ${LLD_EXTRA:-} -z max-page-size=0x4000 -mllvm -emulated-tls --hash-style=gnu \
   -T "$NAT/tooling/native/ps5-pie.ld" -T "$HERE_ORBIS/orbis-shims/ehframe.ld" --eh-frame-hdr \
   --version-script "$MAP" -e module_start --no-dynamic-linker \
   -o "$O/llvm-pie.elf" \

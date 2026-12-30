@@ -13,7 +13,149 @@ static uint64_t g_lk_save_tsc = 0;       /* look.txt and the switch are due 1 s 
 static char g_lk_saved[LK_LINE_MAX] = ""; /* the line last written (or read) */
 static bool g_lk_table_due = false;      /* a table waits to be published (a tick stayed inside) */
 static void lk_hold_sync(void);          /* WMENU3: the Look's hold on the film and Windy Natural (below) */
+static void lk_save(const lk_vals &v);
 
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+/* RevoFX V2.1: minimal F8.5 settled-launch handshake (replaces full trainer.inc for lookhook.inc).
+ * lookhook.inc reads TR_THUNK_FILE and verifies g_tr_shared.magic == TR_SHARED_MAGIC and quiet == 1
+ * before installing the live Timecycle PostFX hook (0x64b3f68) for Vignette / CA / Film Grain. */
+static volatile tr_shared g_tr_shared __attribute__((used, aligned(64))) = {
+    TR_SHARED_MAGIC, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static uint64_t g_revo_quiet_t0 = 0;
+static void revo_quiet_init(void)
+{
+    g_revo_quiet_t0 = tsc();
+    char s[256];
+    const int n = tr_thunk_format(s, sizeof(s), 0ull, 0ull, (uint64_t)(uintptr_t)&g_tr_shared);
+    if (n > 0)
+    {
+        const int fd = open(TR_THUNK_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0777);
+        if (fd >= 0)
+        {
+            (void)!write(fd, s, (size_t)n);
+            close(fd);
+        }
+    }
+}
+static void revo_quiet_poll(uint64_t now)
+{
+    if (!g_revo_quiet_t0)
+        g_revo_quiet_t0 = now;
+    const uint64_t busy = g_tr_busy_t;
+    const uint64_t from = busy && busy > g_revo_quiet_t0 ? busy : g_revo_quiet_t0;
+    const uint64_t up_ms = TSC_NS(g_revo_quiet_t0, now) / 1000000ull;
+    const uint64_t since_busy_ms = now > from ? TSC_NS(from, now) / 1000000ull : 0;
+    int reset_open = 0;
+#if G6_MVVIEW
+    reset_open = g_ul_req_open || *(volatile uint8_t *)(uintptr_t)UL_RESET_PENDING != 0 ||
+                 *(volatile uint8_t *)(uintptr_t)UL_IN_RESET != 0 || ul_menu_state() == 1;
+#endif
+    const int q = tr_quiet_decide(up_ms, since_busy_ms, reset_open, 0);
+    g_tr_shared.quiet_why = (uint32_t)q;
+    __atomic_store_n(&g_tr_shared.quiet, q == TR_Q_SETTLED ? 1u : 0u, __ATOMIC_RELEASE);
+}
+
+static void lk_read_revo_visuals(lk_vals &v)
+{
+    v = lk_defaults();
+    const bool vig_on = flag_on(REVO_SW_VIG_ON);
+    const bool ca_on = flag_on(REVO_SW_CA_ON);
+    const bool grain_on = flag_on(REVO_SW_GRAIN_ON);
+    revo_visual_flags_to_lk(vig_on, ca_on, grain_on, &v.gvig, &v.glens, &v.ggrain);
+}
+static int lk_view_val(int row) { (void)row; return 0; }
+static void lk_read_locks(lk_vals &v) { v.qlock = 0; v.llock = 0; }
+static void lk_hold_sync(void) {}
+static void lk_pad(int s, uint32_t pressed) { (void)s; (void)pressed; }
+static void lk_look_press(int d, bool cross) { (void)d; (void)cross; }
+static int lk_back(int *row) { if (row) *row = 0; return 1; }
+static void lk_from(int page, int id) { (void)page; (void)id; }
+static void lk_on_open(void) {}
+
+static void lk_load(void)
+{
+    lk_vals v;
+    lk_read_revo_visuals(v);
+    revo_quiet_init();
+    const bool thunk_ok = lk_publish_thunk();
+    /* Ensure ps5-fg-look reflects the 3 independent visual flags (default: all OFF -> hook needed). */
+    const bool need_hook = !revo_visual_all_stock(v.gvig != 0, v.glens != 0, v.ggrain != 0);
+    flag_set(LK_SW, need_hook);
+    g_lk_sw_launch = need_hook;
+    lk_table t;
+    const uint32_t entries = lk_build_table(v, t);
+    (void)lk_publish_table(t);
+    g_lk = v;
+    g_lk_ps.state = lk_state(false, false, false, lk_is_stock(v));
+    lk_save(v);
+    flog(LK_LOG, "RevoFX V2.1 visuals: thunk %p, shared %p%s; hook %s; vig=%s ca=%s grain=%s (%u entries)\n",
+         (void *)&lk_thunk, (void *)&g_lk_shared, thunk_ok ? "" : " (NOT written)",
+         need_hook ? "ON (live Timecycle)" : "OFF (all game original)",
+         v.gvig ? "GAME" : "OFF", v.glens ? "GAME" : "OFF", v.ggrain ? "GAME" : "OFF", entries);
+}
+
+static void lk_save(const lk_vals &v)
+{
+    char line[LK_LINE_MAX];
+    if (lk_format(line, sizeof(line), v) <= 0)
+        return;
+    flag_set(LK_SW, !lk_is_stock(v));
+    if (strcmp(line, g_lk_saved) != 0)
+    {
+        const int fd = open(LK_TXT_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0777);
+        if (fd >= 0)
+        {
+            (void)!write(fd, line, strlen(line));
+            close(fd);
+            snprintf(g_lk_saved, sizeof(g_lk_saved), "%s", line);
+        }
+    }
+}
+
+static void lk_poll(void)
+{
+    const uint64_t now = tsc();
+    revo_quiet_poll(now);
+    const uint32_t rev = __atomic_load_n(&g_lk_rev, __ATOMIC_ACQUIRE);
+    lk_vals sw_v;
+    lk_read_revo_visuals(sw_v);
+    mpad_lock();
+    const bool sw_changed = (sw_v.gvig != g_lk.gvig || sw_v.glens != g_lk.glens || sw_v.ggrain != g_lk.ggrain);
+    if (rev != g_lk_rev_done)
+        sw_v = g_lk;
+    else if (sw_changed)
+        g_lk = sw_v;
+    mpad_unlock();
+    if (rev != g_lk_rev_done || sw_changed)
+    {
+        g_lk_rev_done = rev;
+        g_lk_table_due = true;
+        g_lk_save_tsc = now ? now : 1;
+        flog(LK_LOG, "RevoFX V2.1 visuals live: vig=%s ca=%s grain=%s\n",
+             sw_v.gvig ? "GAME" : "OFF", sw_v.glens ? "GAME" : "OFF", sw_v.ggrain ? "GAME" : "OFF");
+    }
+    if (g_lk_table_due)
+    {
+        lk_table t;
+        (void)lk_build_table(sw_v, t);
+        g_lk_table_due = !lk_publish_table(t);
+    }
+    if (g_lk_save_tsc && TSC_NS(g_lk_save_tsc, now) >= 500000000ull)
+    {
+        g_lk_save_tsc = 0;
+        lk_save(sw_v);
+    }
+    bool tick_in = false;
+    const bool ticking = lk_tick_health(now, &tick_in);
+    const bool refused = g_lk_shared.seen && g_lk_shared.fail != LK_FAIL_NONE;
+    const int st = lk_state(tick_in, ticking, refused, lk_is_stock(sw_v));
+    if (st != g_lk_ps.state)
+    {
+        flog(LK_LOG, "look: State %s -> %s\n", LK_STATE_NAMES[g_lk_ps.state], LK_STATE_NAMES[st]);
+        g_lk_ps.state = st;
+    }
+}
+#else
 /* a row's value index for md_view.vals (the menu thread), by the row's place; within the row's pills (a greyed
  * UNAVAILABLE row has one) */
 static int lk_view_val(int row)
@@ -220,3 +362,4 @@ static void lk_on_open(void)
     lk_read_locks(g_lk);
     md_build_lk_page(g_lk, g_lk_ps);
 }
+#endif

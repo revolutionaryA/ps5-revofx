@@ -37,6 +37,7 @@
 #endif
 /* the Menu button row: its values, help and the pad logic (menu.inc runs it; tests/menu_key_test.cpp) */
 #include "menu_key.h"
+#include "revo_menu_v2.h"
 /* the VI-Patch page (pages 18 / 19): VI-Patch's entries table and the code room check, shared with the payload
  * (native/one/user_patches.inc); a flat copy beside this file is the fallback (setup.sh stages them, with cave_layout.h) */
 #if __has_include("../one/vipatch_rows.h")
@@ -63,7 +64,7 @@
 #define MD_BUF_TPR 30u /* tiles in a display-buffer row (3840 / 128) */
 #ifndef MD_VERSION
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-#define MD_VERSION "REVOFX 1.0 · 30FPS"
+#define MD_VERSION "REVOFX V2.1 · 30FPS"
 #else
 #define MD_VERSION "V0.10 TEST 2"
 #endif
@@ -145,8 +146,11 @@ enum
                    * place of IT_GAMEGFX; Game graphics is back there instead with /data/viceFx/ps5-fg-menu-gamegfx */
     IT_LANG,      /* main, the last row: the menu's language, ENGLISH / CHINESE (/data/viceFx/ps5-fg-lang-zh, live; menu_lang.h) */
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    IT_REVO2K,    /* upscaling (RevoFX): 2K-only VRAM boost (-384 MiB cut = 5852 MiB VRAM, drops 4K FSR4 chains; next launch) */
-    IT_REVOHZ,    /* main (RevoFX): Menu FPS / Hz - AUTO 120HZ (default) / 60HZ (RGB) / 30 ALL */
+    IT_REVO2K,    /* main (RevoFX V2.1): 2K-only VRAM boost (-384 MiB cut = 5852 MiB VRAM, drops 4K FSR4 chains; next launch) */
+    IT_REVOHZ,    /* main (RevoFX V2.1): Menu FPS / Hz - 60HZ (NO BLACK) / 120HZ (HDMI) / 30 ALL */
+    IT_VIGNETTE,  /* visuals (RevoFX V2.1): independent Vignette toggle (OFF default / GAME, live) */
+    IT_CA,        /* visuals (RevoFX V2.1): independent Chromatic aberration toggle (OFF default / GAME, live) */
+    IT_GRAIN,     /* visuals (RevoFX V2.1): independent Film grain toggle (OFF default / GAME, live) */
 #endif
     IT_COUNT
 };
@@ -369,7 +373,11 @@ static const md_item MD_IT[IT_COUNT] = {
      "FidelityFX RCAS sharpening on real & generated frames.\nSkips HUD elements. Applies at once (SDR + HDR)."},
     {"☀", "Color & contrast", 4, {"OFF", "SUBTLE", "VIVID", "CINEMA"},
      "Vibrance & highlight-safe contrast in the RCAS pass.\nApplies at once (SDR + HDR; free when RCAS is on)."},
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    {"☰", "Visuals & system", 0, {}, "Vignette, chromatic aberration, film grain, motion blur,\ndynamic weather, FOV, skip intro, overlay & XML patches."},
+#else
     {"☰", "Tuning", 0, {}, "The HUD, Anti-Lag, the menu button, scene changes,\ncharacter guard, LSFG settings, your own presets."},
+#endif
     {"⚙", "Game patches", 0, {}, "Overlay, blur, intro, weather, view, auto-launch and\nyour own XML patches: no PS Patch System needed."},
     {"▣", "HUD", 3, {"DETECT", "ALWAYS", "SOFT", "OTHER"}, ""}, /* help: MD_HUD_HELP */
     {"▦", "UI masks", 3, {"ON", "OFF", "SHOW"},
@@ -382,8 +390,13 @@ static const md_item MD_IT[IT_COUNT] = {
      "LSFG’s optical-flow resolution: lower is faster.\nApplies at the next launch."},
     {"☀", "LSFG in HDR", 2, {"OFF", "ON"}, "Lets LSFG run with HDR output.\nExperimental: tested on a base PS5 only."},
     {"✚", "Save as preset", 0, {}, ""}, /* help from md_state */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    {"▤", "Overlay", 4, {"OFF", "TOP", "BOTTOM", "GAME FPS"},
+     "TOP/BOTTOM: live FPS & frametime bar (at once).\nGAME FPS: the game’s own counter (next launch)."},
+#else
     {"▤", "Overlay", 4, {"OFF", "STATS", "GAME FPS", "BOTH"},
      "STATS: fps, temperatures, clocks, fan, APU watts (at once).\nGAME FPS: the game’s own counter (next launch)."},
+#endif
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     {"≈", "Motion blur", 2, {"ON", "OFF"}, "ON (default): native 30fps motion blur preserved.\nApplies at the next launch."},
 #else
@@ -473,6 +486,12 @@ static const md_item MD_IT[IT_COUNT] = {
      "ON: drops 4K FSR4 pool (-384 MiB cut, 5852 MiB VRAM).\nLocks output to 1440P. Applies at the next launch."},
     {"⚡", "Menu FPS / Hz", 3, {"60HZ (NO BLACK)", "120HZ (HDMI)", "30 ALL"},
      "3D gameplay 30 fps; map & menus 60 fps (zero blackout).\n120HZ switches TV HDMI (~4 s blank). 30 ALL: next launch."},
+    {"◐", "Vignette", 2, {"OFF", "GAME"},
+     "Screen corner darkening (dark edges).\nOFF by default for a cleaner image. Live."},
+    {"◈", "Chromatic aberration", 2, {"OFF", "GAME"},
+     "Color fringing on screen edges.\nOFF by default for sharper edges. Live."},
+    {"░", "Film grain", 2, {"OFF", "GAME"},
+     "Native film grain overlay.\nOFF by default for cleaner FSR4 output. Live."},
 #endif
 };
 static_assert(FAN_NVALS == 6, "the Fan row's values are k_fan_names");
@@ -1001,20 +1020,24 @@ static void md_page_set(int page, const int *ids, int n, const md_state &s)
 static void md_build_pages(const md_state &s)
 {
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    /* RevoFX pure 30fps native ultra-quality menu: all frame-generation rows stripped; 2K30/4K30 presets,
-     * Upscaling (FSR4 / 2K / 4K), Game Graphics, and smart Menu FPS / Hz sit front and center. */
-    static const int MAIN[] = {IT_PRESET, IT_UPSCALE, IT_GAMEGFX, IT_RCAS, IT_REVOHZ, IT_TUNING, IT_PATCHES, IT_LANG};
-    static const int PATCHES[] = {IT_RES,     IT_F4LUP, IT_OVERLAY, IT_BLUR, IT_SKIPINTRO,
-                                  IT_WEATHER, IT_FOV,   IT_AUTO,    IT_XML};
-    const int npatches = (int)(sizeof(PATCHES) / sizeof(PATCHES[0]));
-    int tuning[MD_MAX_ITEMS], n = 0;
-    tuning[n++] = IT_ANTILAG; /* RevoFX: -11 to -20 ms 30fps input lag reduction (auto-bypasses in 60/120fps menus) */
-    tuning[n++] = IT_OVLPOS;
-    tuning[n++] = IT_MENUKEY;
-    tuning[n++] = IT_FAN;
-    tuning[n++] = IT_SAVE;
-    tuning[n++] = IT_LOOKWORLD;
-    const bool ovl_tuning = true, mk_tuning = true;
+    /* RevoFX V2.1 minimal 2-page menu (<= 10 rows per page, single source of truth via revo_menu_v2.h):
+     *   Page 0 (MAIN): core upscaling, resolution, sharpening, VRAM, Hz, Anti-Lag, Visuals & system, Language.
+     *   Page 1 (VISUALS & SYSTEM): 3 independent cleanup toggles (all default OFF), Motion blur (default ON),
+     *                              Dynamic weather (default ON), FOV, Skip intro, unified Overlay, Menu button, XML.
+     * Removed: all standalone graphics presets (Game Graphics / 2K30 / 4K30 / EXTREME / Series X/S), Fan control,
+     *          WindyFilm, Trainer, LOOK & WORLD, debug capture rows, duplicate Overlay position, Story weather.
+     * Hidden best-practice locks (A5): SKIP TAA & Keep upscaler ON (emergency opt-out via Phone WebUI :6160). */
+    int main_ids[REVO_V2_MAX_ROWS];
+    const int nmain = revo_v2_build_page0(s.render_top >= 0, IT_UPSCALER, IT_OUTPUT, IT_RENDER, IT_LODBIAS,
+                                          IT_RCAS, IT_REVO2K, IT_REVOHZ, IT_ANTILAG, IT_TUNING, IT_LANG, main_ids);
+    int vis_ids[REVO_V2_MAX_ROWS];
+    const int nvis = revo_v2_build_page1(IT_VIGNETTE, IT_CA, IT_GRAIN, IT_BLUR, IT_WEATHER, IT_FOV,
+                                         IT_SKIPINTRO, IT_OVERLAY, IT_MENUKEY, IT_XML, vis_ids);
+    md_page_set(0, main_ids, nmain, s);
+    md_page_set(1, vis_ids, nvis, s);
+    g_md_rcount[2] = 0;
+    g_md_rcount[4] = 0;
+    return;
 #elif G6_FSR4_F4
     /* F4i: an FSR4 build's Frame gen row (MOTION beside FSR4, next launch); F4s step 4: the Generator row under it -
      * MOTION / FSR3, live */
@@ -2309,7 +2332,11 @@ static void md_render(uint16_t *cv, const md_view &v)
 
     /* header: title, subtitle, sparkle */
     const float L = MD_L;
-#if MD_VICE /* the scene behind the texts; the fork's name over a hot pink shadow 3 px down right */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    md_vice_scene(cv);
+    md_text(cv, MF_TITLE, L + 3, MD_INSET + 37, "REVO-FX", md_rgb{255, 46, 136}, 3.f);
+    md_text(cv, MF_TITLE, L, MD_INSET + 34, "REVO-FX", MD_WHITE, 3.f, MD_TITLE_GRAD);
+#elif MD_VICE /* the scene behind the texts; the fork's name over a hot pink shadow 3 px down right */
     md_vice_scene(cv);
     md_text(cv, MF_TITLE, L + 3, MD_INSET + 37, "VICEFX", md_rgb{255, 46, 136}, 3.f);
     md_text(cv, MF_TITLE, L, MD_INSET + 34, "VICEFX", MD_WHITE, 3.f, MD_TITLE_GRAD);
@@ -2317,6 +2344,13 @@ static void md_render(uint16_t *cv, const md_view &v)
     md_text(cv, MF_TITLE, L, MD_INSET + 34, "FRAME GEN", MD_WHITE, 3.f, MD_TITLE_GRAD);
 #endif
     md_text(cv, MF_SUB, L + 2, MD_INSET + 136,
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+            v.page == 3   ? "XML PATCHES"
+            : v.page == 1 ? "VISUALS & SYSTEM"
+            : v.page == MD_VP ? "VI-PATCH"
+            : v.page == MD_VPG ? g_md_vp_title[g_md_vp_tset & 1]
+                               : "REVO-FX V2.1  ·  FSR4 30FPS",
+#else
             v.page == MD_TR ? "TRAINER"
             : MD_TR_IS_SUB(v.page) ? TR_SUB_TITLES[v.page - MD_TRP]
             : v.page == MD_LK ? "ORIGINAL GAME SETTINGS" /* DESIGN-GAMEBLOOM-1219 D1, both builds */
@@ -2334,6 +2368,7 @@ static void md_render(uint16_t *cv, const md_view &v)
             : v.page == 1 ? "TUNING"
                           : G6_FSR4_F4 ? "GITHUB.COM/WINDYSTRIFE" /* F4 builds (the owner's, 2026-12-04) */
                                        : "PS5-MVFG  ·  " MD_VERSION,
+#endif
             MD_VICE ? md_rgb{111, 243, 255} : MD_MAG, 7.f); /* Vice: the logo's cyan (hot pink: 4.7:1 on the sky) */
     const int sx = MD_W - MD_INSET - 150, sy = MD_INSET + 26;
     md_image(cv, g_mf_glow, sx, sy, MD_MAG, 0.9f);
@@ -2345,6 +2380,15 @@ static void md_render(uint16_t *cv, const md_view &v)
         char s[32];
         float x = L;
         md_dot(cv, x + 8, y + 15, MD_CYAN, 7);
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        if (v.real_fps >= 0)
+            snprintf(s, sizeof(s), "%d FPS", v.real_fps);
+        else
+            snprintf(s, sizeof(s), "-- FPS");
+        x = md_text(cv, MF_STAT, x + 26, y, s, md_rgb{200, 230, 245}, 2.f) + 44.f;
+        md_dot(cv, x + 8, y + 15, MD_MAG, 7);
+        x = md_text(cv, MF_STAT, x + 26, y, "FSR4 NATIVE", md_rgb{245, 205, 235}, 2.f) + 56.f;
+#else
         if (v.real_fps >= 0)
             snprintf(s, sizeof(s), "%d REAL", v.real_fps);
         else
@@ -2356,6 +2400,7 @@ static void md_render(uint16_t *cv, const md_view &v)
         else
             snprintf(s, sizeof(s), "-- GEN");
         x = md_text(cv, MF_STAT, x + 26, y, s, md_rgb{245, 205, 235}, 2.f) + 56.f;
+#endif
         md_text(cv, MF_STAT, x, y, v.hdr ? "HDR 10-BIT" : "SDR 8-BIT",
                 MD_VICE ? md_rgb{196, 190, 222} : md_rgb{150, 158, 190}, 2.f); /* Vice: lighter, on the brighter sky */
     }

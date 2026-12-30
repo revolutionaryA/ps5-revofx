@@ -32,9 +32,11 @@
 #include "wlp_menu.h" /* #37: the lens picture card (PRIVATE pack; setup.sh stages it, never in a public cut) */
 #endif
 #define G6_HAS_MENU 1 /* lsfg_test.cpp: give the menu its memory at bring-up */
+#if CG_HAVE
 static_assert(WFC_VF_KILL == CG_VF_KILL && WFC_VF_PARAMS == CG_VF_PARAMS && WFC_VF_NOSTATE == CG_VF_NOSTATE &&
                   WFC_VF_INI1 == CG_VF_INI1,
               "wf_menu.h's car gloss flags are cargloss.inc's");
+#endif
 #if CG_HAVE
 /* cargloss.inc's half of the car gloss rows (declared there, before this file): atomic loads, no lock, no file. base:
  * Car preset's (1 the ini's numbers); boot: the saved mode's ask word at launch (0 none) */
@@ -563,7 +565,11 @@ static void wf_poll(void)
 }
 static bool menu_stats_on(void)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    return g_ival[IT_OVERLAY] == REVO_OVL_TOP || g_ival[IT_OVERLAY] == REVO_OVL_BOTTOM;
+#else
     return (g_ival[IT_OVERLAY] & OVL_STATS) != 0;
+#endif
 }
 /* THE STATUS BANNER (2026-12-03): one or two short lines in the top-right corner (top left until 2026-12-04), in a picture the stats overlay's size,
  * shown whether the overlay is on or not. It says what frame generation is doing when the player has to wait:
@@ -603,7 +609,7 @@ static void menu_note(const char *l1, const char *l2, unsigned ms)
 }
 static bool menu_hdr_now(void)
 {
-#if G6_MVFG
+#if G6_MVFG || (defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY)
     return g_fg_hdr;
 #else
     return false;
@@ -2029,23 +2035,24 @@ static void menu_read_values(void)
     g_ival[IT_FGMULT] = flag_on("f5-pin4") ? 3 : flag_on("f5-pin3") ? 2 : flag_on("f5-nodyn") ? 1 : 0;
 #endif
     g_ival[IT_ULKEEP] = flag_on("upscale-keep") ? 1 : 0;
-    g_ival[IT_OVERLAY] = (flag_on("stats") ? OVL_STATS : 0) | (flag_on("patch-fpscounter") ? OVL_GAME : 0);
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    g_ival[IT_OVERLAY] = revo_ovl_from_switches(flag_on("stats"), flag_on("patch-fpscounter"), flag_on("statbar-bottom"));
     g_ival[IT_BLUR] = flag_on("patch-noblur") ? BLUR_OFF : BLUR_ON;
-    g_gpx.dark_sw = g_gpx.dark = flag_on("patch-nodarkedges-off") ? 1 : 0;
-    g_gpx.aimvig_sw = g_gpx.aimvig = flag_on("patch-novignette-off") ? 1 : 0;
-    g_gpx.flare_sw = g_gpx.flare_off = flag_on("patch-nolensflare") ? 0 : 1;
+    g_ival[IT_VIGNETTE] = flag_on(REVO_SW_VIG_ON) ? 1 : 0;
+    g_ival[IT_CA] = flag_on(REVO_SW_CA_ON) ? 1 : 0;
+    g_ival[IT_GRAIN] = flag_on(REVO_SW_GRAIN_ON) ? 1 : 0;
+    g_gpx.dark_sw = g_gpx.dark = g_ival[IT_VIGNETTE];
+    g_gpx.aimvig_sw = g_gpx.aimvig = g_ival[IT_VIGNETTE];
+    g_gpx.flare_sw = g_gpx.flare_off = 1;
     g_ival[IT_SKIPINTRO] = flag_on("patch-skipintro") ? 1 : 0;
-    g_ival[IT_WEATHER] = flag_on("patch-weather") ? 1 : 0;
-    g_ival[IT_WSTORY] = 0; /* Story Mode Weather Fix removed in RevoFX (fixed in GTA VI 01.003.001) */
-    g_ival[IT_GFXTAB] = flag_on("patch-gfxtab") ? 1 : 0;
-    g_gg.on = !flag_on("patch-seriess-off");
-    g_gg.preset = flag_on("patch-seriesx")        ? 4
-                  : flag_on("patch-revo-extreme") ? 3
-                  : flag_on("patch-revo-4k30")    ? 2
-                  : flag_on("patch-revo-2k30")    ? 1
-                                                  : 0; /* Default: GAME (stock PS5 settings, locked 30fps) */
+    g_ival[IT_WEATHER] = flag_on(REVO_SW_WEATHER_OFF) ? 0 : 1; /* Default ON */
+    g_ival[IT_WSTORY] = 0; /* Story Mode Weather Fix removed (fixed in 01.003.001) */
+    g_ival[IT_GFXTAB] = 0;
+    g_ival[IT_ULKEEP] = revo_keep_upscale_effective(flag_on(REVO_SW_UPSCALE_RESET)) ? 1 : 0;
+    g_gg.on = false;
+    g_gg.preset = 0; /* RevoFX V2.1: 100% stock PS5 graphics (standalone presets removed) */
 #else
+    g_ival[IT_OVERLAY] = (flag_on("stats") ? OVL_STATS : 0) | (flag_on("patch-fpscounter") ? OVL_GAME : 0);
     /* blur: off by default since F4z (upstream's TEST 5X, native/one/patches.inc); ON = /data/viceFx/ps5-fg-patch-noblur-off */
     g_ival[IT_BLUR] = flag_on("patch-noblur-off") ? BLUR_ON : BLUR_OFF;
     g_gpx.dark_sw = g_gpx.dark = flag_on("patch-nodarkedges-off") ? 1 : 0; /* VPVT 3.2: the tab's three */
@@ -2091,7 +2098,11 @@ static void menu_read_values(void)
     g_ival[IT_F4JIT] = flag_on("fsr4-jit-game") ? 1 : flag_on("fsr4-jit-x") ? 2 : flag_on("fsr4-jit-y") ? 3 : 0;
     /* F4e: smooth unless a switch is there; i6: the first of step / f7c / hold, as f4_poll reads them */
     g_ival[IT_F4EXP] = flag_on("fsr4-exp-step") ? 1 : flag_on("fsr4-exp-f7c") ? 2 : flag_on("fsr4-exp-hold") ? 3 : 0;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    g_ival[IT_F4TAA] = revo_skip_taa_effective(flag_on(REVO_SW_RUN_TAA)) ? 1 : 0;
+#else
     g_ival[IT_F4TAA] = flag_on("fsr4-skip-taa") ? 1 : 0; /* F4f: the game's TAA runs unless the switch is there */
+#endif
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     g_ival[IT_REVO2K] = flag_on("revo-2k-only") ? 1 : 0; /* RevoFX: 2K-only VRAM boost (-384 MiB / 5852 MiB) */
     g_ival[IT_REVOHZ] = flag_on("revo-fixed30") ? REVO_HZ_FIXED30
@@ -2131,7 +2142,7 @@ static void mk_log(const char *why)
 static void menu_write_switches(void)
 {
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    /* RevoFX pure 30fps FSR4 build: skip ~18 dead FG switch writes to cut /data NAND I/O stalls in half. */
+    /* RevoFX V2.1: single-source-of-truth writes; clear legacy V1.x preset flags; leave fan curve untouched. */
     flag_set("gens0", true);
     flag_set("rcas-low", g_ival[IT_RCAS] == 1);
     flag_set("rcas-med", g_ival[IT_RCAS] == 2);
@@ -2144,11 +2155,67 @@ static void menu_write_switches(void)
         g_mk_mixed = false;
     }
     flag_set("lang-zh", g_ival[IT_LANG] == 1);
-    for (int i = 1; i < FAN_NVALS; i++)
     {
-        char fsw[16];
-        flag_set(fan_switch(fsw, sizeof(fsw), i), g_ival[IT_FAN] == i);
+        bool ovl_stats = false, ovl_game = false, ovl_bot = false;
+        revo_ovl_to_switches(g_ival[IT_OVERLAY], &ovl_stats, &ovl_game, &ovl_bot);
+        flag_set("stats", ovl_stats);
+        flag_set("patch-fpscounter", ovl_game);
+        flag_set("statbar-bottom", ovl_bot);
+        flag_set("statbar-auto", false);
+        flag_set("statbar-old", false);
+        flag_set("statbar-top", false);
     }
+    flag_set(REVO_SW_VIG_ON, g_ival[IT_VIGNETTE] == 1);
+    flag_set(REVO_SW_CA_ON, g_ival[IT_CA] == 1);
+    flag_set(REVO_SW_GRAIN_ON, g_ival[IT_GRAIN] == 1);
+    flag_set("patch-novignette-off", g_ival[IT_VIGNETTE] == 1);
+    flag_set("patch-nodarkedges-off", g_ival[IT_VIGNETTE] == 1);
+    flag_set("patch-novignette", g_ival[IT_VIGNETTE] == 0);
+    flag_set("patch-nodarkedges", g_ival[IT_VIGNETTE] == 0);
+    flag_set("patch-noblur-off", g_ival[IT_BLUR] == BLUR_ON);
+    flag_set("patch-noblur", g_ival[IT_BLUR] == BLUR_OFF);
+    flag_set("patch-skipintro", g_ival[IT_SKIPINTRO] == 1);
+    flag_set("patch-weather", g_ival[IT_WEATHER] == 1);
+    flag_set(REVO_SW_WEATHER_OFF, g_ival[IT_WEATHER] == 0);
+    flag_set("patch-weather-story", false);
+    flag_set("patch-gfxtab", false);
+    flag_set("patch-gamegfx", false);
+    flag_set("patch-gamegfx-full", false);
+    flag_set("patch-revo-game", false);
+    flag_set("patch-revo-2k30", false);
+    flag_set("patch-revo-4k30", false);
+    flag_set("patch-revo-extreme", false);
+    flag_set("patch-seriesx", false);
+    flag_set("patch-seriess", false);
+    flag_set("patch-seriess-low", false);
+    for (int k = 0; k < MD_FOV_NVALS; k++)
+    {
+        if (!md_fov_on(k))
+            continue;
+        char n[24];
+        snprintf(n, sizeof(n), "patch-fov-%d", MD_FOV_PCT[k]);
+        flag_set(n, g_ival[IT_FOV] == k);
+    }
+    flag_set("upscale-keep", revo_keep_upscale_effective(flag_on(REVO_SW_UPSCALE_RESET)));
+    flag_set("fsr4-skip-taa", revo_skip_taa_effective(flag_on(REVO_SW_RUN_TAA)));
+    flag_set("f4-fg", false);
+    flag_set("f4-x3", false);
+    flag_set("f4-x4", false);
+    flag_set("upscaler-taa", MENU_UPS_LIVE(g_ival[IT_UPSCALER]));
+    flag_set("upscaler-fsr4", g_ival[IT_UPSCALER] == UPS_FSR4);
+    flag_set("upscaler-fsr4full", g_ival[IT_UPSCALER] == UPS_FSR4FULL);
+    menu_render_write();
+    flag_set("lodbias-auto", g_ival[IT_LODBIAS] == 1);
+    flag_set("revo-2k-only", g_ival[IT_REVO2K] == 1);
+    flag_set("revo-120hz", g_ival[IT_REVOHZ] == REVO_HZ_120);
+    flag_set("revo-fixed30", g_ival[IT_REVOHZ] == REVO_HZ_FIXED30);
+    for (int k = 0; k < g_mx_n; k++)
+        if (g_mx[k].usable)
+        {
+            char name[24];
+            snprintf(name, sizeof(name), "xml-%s", g_mx[k].id);
+            flag_set(name, g_mx_on[k] != 0);
+        }
 #else
     const int mode = g_ival[IT_MODE];
     if (mode != MODE_OTHER)
@@ -2434,6 +2501,48 @@ static void menu_hz_bringup(int32_t handle)
     }
 }
 
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+/* RevoFX V2.1: trainer, lighting switch, WindyFilm, and car gloss UI stripped.
+ * Preserve tr_writable (for live FOV) and minimal tr_busy_probe (for F8.5 settled-launch handshake). */
+static volatile uint64_t g_tr_busy_t = 0;
+struct tr_busy_probe
+{
+    uint64_t t0;
+    const char *at;
+    explicit tr_busy_probe(const char *where) : t0(tsc()), at(where) {}
+    ~tr_busy_probe()
+    {
+        const uint64_t t1 = tsc();
+        if (TSC_NS(t0, t1) >= (uint64_t)TR_BUSY_CALL_MS * 1000000ull)
+            g_tr_busy_t = t1;
+    }
+};
+static bool tr_writable(uint64_t p, uint64_t n)
+{
+    if (!sceKernelQueryMemoryProtection || p < 0x10000ull || p >= 0x0000800000000000ull)
+        return false;
+    void *start = nullptr, *end = nullptr;
+    uint32_t prot = 0;
+    if (sceKernelQueryMemoryProtection((void *)(uintptr_t)p, &start, &end, &prot) != 0)
+        return false;
+    return (prot & 3u) == 3u && (uint64_t)(uintptr_t)start <= p && p + n <= (uint64_t)(uintptr_t)end;
+}
+static inline void tr_spawn_caller(void) {}
+static void wf_light_poll(void) {}
+static void cg_row_poll(void) {}
+static void tr_load(void) {}
+static void tr_publish(void) {}
+static void tr_poll(void) {}
+static void tr_on_open(void) {}
+static void tr_pad(int page, int s, uint32_t pressed) { (void)page; (void)s; (void)pressed; }
+static int tr_view_val(int page, int row) { (void)page; (void)row; return 0; }
+static void tc_load(void) {}
+static void tc_poll(void) {}
+static bool tc_row_shown(void) { return false; }
+static int tc_row_rs(void) { return -1; }
+static void tc_row_press(void) {}
+static void tc_hold_set(bool h) { (void)h; }
+#else
 #include "tclight.inc" /* the lighting switch (lighting handoff 12-16, part B): its row is WORLD's Lighting (trainer.inc) */
 #include "trainer.inc" /* the Trainer: the clock words, the script tick, the natives (THIET-KE-TRAINER.md) */
 #include "menu_tr.inc" /* ... and its page's pad and values */
@@ -2474,6 +2583,7 @@ static void cg_row_poll(void)
     }
     mpad_unlock();
 }
+#endif
 #include "lookfx.inc"  /* the look tick (ViceTuner port V3): the thunk, lk_apply, the published table */
 #include "menu_lk.inc" /* the LOOK & WORLD page (ViceTuner port): its pad, values and worker half */
 
@@ -2597,6 +2707,9 @@ static void menu_input(uint32_t b, uint64_t now)
     /* the Trainer's moves (menu_tr.h tr_nav, THIET-KE-TRAINER2.md 3.1): Triangle from any page but its own four, Circle
      * on TRAINER back where Triangle was pressed, Circle on its four pages back to TRAINER, Cross on TRAINER's rows
      * 0..3 into their pages; Triangle on the four pages does nothing */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX V2.1: skip Trainer (Triangle) and WindyFilm (Square) shortcuts. */
+#else
     {
         int to_p = 0, to_r = 0;
         const int n = tr_nav(g_tr_back, page, s, (pressed & MB_TRIANGLE) != 0, (pressed & MB_CIRCLE) != 0,
@@ -2624,6 +2737,7 @@ static void menu_input(uint32_t b, uint64_t now)
         }
     }
 #endif
+#endif
     if (pressed & MB_CIRCLE) /* back a page, or close */
     {
         int back_row = -1;
@@ -2644,7 +2758,11 @@ static void menu_input(uint32_t b, uint64_t now)
             go_to(p, back_row);
         }
         else if (page == 3)
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+            go_to(1, md_row_of(1, IT_XML));
+#else
             go_to(2, md_row_of(2, IT_XML));
+#endif
         else if (page == 4)
             go_to(0, md_row_of(0, IT_UPSCALE));
         else if (page == 2)
@@ -2830,6 +2948,14 @@ static void menu_input(uint32_t b, uint64_t now)
         mp_apply(next);
     else
         g_ival[id] = next;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    if (id == IT_VIGNETTE || id == IT_CA || id == IT_GRAIN)
+    {
+        revo_visual_flags_to_lk(g_ival[IT_VIGNETTE] == 1, g_ival[IT_CA] == 1, g_ival[IT_GRAIN] == 1,
+                                &g_lk.gvig, &g_lk.glens, &g_lk.ggrain);
+        __atomic_add_fetch(&g_lk_rev, 1u, __ATOMIC_RELEASE);
+    }
+#endif
     /* one weather patch at a time (native/one/patches.inc applies only the story fix when both are on): Dynamic weather
      * picks from every cycle with no forecast, the Story Mode Weather Fix sets the chapter's season */
     if (id == IT_WEATHER && next == 1)
@@ -2884,7 +3010,11 @@ static int32_t menu_pad_hook(int32_t handle, void *data)
     const uint32_t b = menu_pad_merge(handle, own & 0x7fffffffu, now);
     menu_input(b, now);
     const bool mask = g_menu_open || g_mk_mask; /* g_mk_mask: the shortcut's buttons all down, held, or after a toggle */
+#if G6_MVFG
     const uint32_t cg_hide = cg_pad(b, mask); /* cargloss.inc: R3 + Up steps the glossy-car mode; Up hidden while R3 held */
+#else
+    const uint32_t cg_hide = 0;
+#endif
     __atomic_store_n(&g_mpad_lock, 0, __ATOMIC_RELEASE);
     if (mask)
     {
@@ -3354,6 +3484,9 @@ static bool menu_onion_bar_top(void)
  * bar shows (12-16 the bar went to the bottom with OnionHEN Mod not running) */
 static int menu_bar_kind(void)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    return g_ival[IT_OVERLAY] == REVO_OVL_BOTTOM ? 2 : 1;
+#else
     static int kind = -1, said = -1;
     static uint64_t t = 0;
     const uint64_t now = tsc();
@@ -3385,6 +3518,7 @@ static int menu_bar_kind(void)
     }
     kind = k;
     return k;
+#endif
 }
 
 #if WF_HAVE_LENSPIC
@@ -3859,11 +3993,16 @@ alignas(0x4000) static uint8_t g_menu_stack[256u * 1024u];
 static bool g_menu_facts_hdr = false, g_menu_facts_120 = false;
 static void menu_install(void)
 {
+    /* RevoFX V2.1: skip wf_load / tr_load / tc_load; keep lk_load (live Vignette/CA/Grain). */
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     tc_load();    /* the lighting switch (tclight.inc): its table against the game's var table, the row from its
                    * switch - before tr_publish, whose WORLD page shows the row */
     tr_publish(); /* the Trainer (trainer.inc): its tick's addresses for the payload, the slots, the page's rows */
-    lk_load();    /* LOOK & WORLD (menu_lk.inc): its values from the switches, the page's rows */
+#endif
+    lk_load();    /* RevoFX V2.1: live Vignette / CA / Film Grain Timecycle hook */
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     wf_load(true); /* WINDYFILM (wf_menu.h): films.json and the picks; the FSR4 block takes them from here on */
+#endif
     const int64_t dms = sceKernelGetDirectMemorySize();
     g_menu_dms_mib = dms >> 20;
     g_menu_model = dms < (INT64_C(8) << 30) ? 0 : dms < (INT64_C(13056) << 20) ? 1 : 2; /* as native/one/patches.inc */
@@ -3969,15 +4108,20 @@ static void menu_install(void)
 /* the worker (poll_live_switches, twice a second): write changed values to the switches; log opening / closing */
 static void menu_poll(void)
 {
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     tr_poll(); /* the Trainer (trainer.inc): the clock words, the tick's commands and log, its page */
-    lk_poll(); /* LOOK & WORLD (menu_lk.inc): its switches */
+#endif
+    lk_poll(); /* RevoFX V2.1: live Vignette / CA / Film Grain + F8.5 settled-launch handshake */
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     tc_poll(); /* the lighting switch (tclight.inc): a press at once, else a look every 5 s (writes when the row asks) */
     wf_poll(); /* WINDYFILM (wf_menu.h): the picks to their files; films.json again when the page opened without it */
-    fov_live(); /* V1 + lensview #17: the view code's live word, at once while the code is in (every poll: the lens's
-                 * own view follows the lens and its row without a menu press) */
+#endif
+    fov_live(); /* V1 + lensview #17: the view code's live word, at once while the code is in */
     wfx_fov_publish(); /* LENSFX: the Field of view row's percent, for natural vignetting */
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     wf_light_poll(); /* WINDYLIGHTING's Lighting row: tclight.inc's state after tc_poll's look */
     cg_row_poll();   /* ADVANCED · CARS's Glossy cars row: the worker's mode (cargloss.inc) */
+#endif
     const bool open = g_menu_open;
     if (!g_menu_pad_logged && g_menu_install_t && TSC_NS(g_menu_install_t, tsc()) > 20000000000ull)
     {

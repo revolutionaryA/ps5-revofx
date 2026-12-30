@@ -190,6 +190,10 @@ __attribute__((unused)) static int fan_write(int celsius) {
 /* one step, about once a second: 1 with msg set when a line is to be logged (start, change, the first failure,
  * restore) */
 __attribute__((unused)) static int fan_step(char *msg, size_t cap) {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    (void)msg; (void)cap;
+    return 0; /* RevoFX V2.1: custom fan control removed; keep PS5 Slim system fan curve untouched */
+#else
     int c = -1, ev = FAN_EV_NONE;
     if (!fan_plan(&g_fan, fan_celsius(fan_from_switches(fan_switch_on, NULL)), sensors_now_s(), &c, &ev))
         return 0;
@@ -212,6 +216,7 @@ __attribute__((unused)) static int fan_step(char *msg, size_t cap) {
         return 1;
     }
     return 0;
+#endif
 }
 /* this process stops holding: the firmware's own threshold back once (a held one is put back by the firmware anyway,
  * shortly). 1 with msg set when something was written */

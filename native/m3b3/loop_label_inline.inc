@@ -182,30 +182,71 @@ static volatile int g_capture_left = 0;
 static volatile int g_ui_real_left = 0; /* uicap: real frames captured alongside /data/viceFx/ps5-ui-capture */
 static bool g_capture_flag_seen = false;
 static uint64_t g_capture_index = 0;
-#if G6_FSR4_F4
+#if G6_FSR4_F4 && (!defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY)
 static char g_cap_f4k_dir[80] = ""; /* F4k: set while a frame gen set writes into its folder (fsr4/fsr4_f4k.inc) */
-/* F4v (fsr4/fsr4_f4v.inc, THIET-KE-F4V-SHOT.md): the remote screenshot. show() hands the buffer it just flipped to the
- * shot when one is armed; that buffer is pinned (take_buffer skips it, the ring is 3 buffers meanwhile) while mvview's
- * writer thread saves it - the picture exactly as it went to the screen, with the menu, the stats overlay and the
- * banner already blended in. The present side sets g_f4v_ctx before each show(): which frame it is. */
-static volatile int g_f4v_pin = -1; /* our display buffer pinned by a shot (0..3), -1: none */
-static uint64_t g_f4v_skips = 0;    /* take_buffer steps that skipped the pinned buffer */
+static volatile int g_f4v_pin = -1;
+static uint64_t g_f4v_skips = 0;
 struct f4v_ctx
 {
     uint64_t seq;
-    uint8_t kind, gidx, gens, rsrc; /* kind 0 real, 1 generated; rsrc: the real frame's source (g_f4v_rsrc) */
+    uint8_t kind, gidx, gens, rsrc;
 };
 static f4v_ctx g_f4v_ctx = {};
-static uint8_t g_f4v_rsrc = 0;        /* 0 the ring image, 1 P (the diet store), 2 the game's buffer, 3 the post_rcas image */
-static uint64_t g_f4v_pres_max = 0;   /* the longest present_now since the worker last read it (ns) */
-/* layers: what menu_frame_copy blended into b (F5d S5: the copier fills buffers ahead, so the flip passes b's own) */
+static uint8_t g_f4v_rsrc = 0;
+static uint64_t g_f4v_pres_max = 0;
 static void f4v_on_show(uint32_t b, uint32_t layers);
 static bool f4v_busy(void);
 static bool f4v_staged(void);
 #include "f4v_pick.h"
-#include "f5_pick.h" /* F5: Frame gen's memory tier and the generated frames a block may carry (host-tested) */
+#include "f5_pick.h"
 #define F4V_BUSY() f4v_busy()
 #else
+#if G6_FSR4_F4
+#include "f5_pick.h"
+static char g_cap_f4k_dir[8] = "";
+static volatile int g_f4v_pin = -1;
+static uint64_t g_f4v_skips = 0;
+struct f4v_ctx
+{
+    uint64_t seq;
+    uint8_t kind, gidx, gens, rsrc;
+};
+static f4v_ctx g_f4v_ctx = {};
+static uint8_t g_f4v_rsrc = 0;
+static uint64_t g_f4v_pres_max = 0;
+static inline void f4v_on_show(uint32_t b, uint32_t layers) { (void)b; (void)layers; }
+static inline bool f4v_busy(void) { return false; }
+static inline bool f4v_staged(void) { return false; }
+static inline bool f4v_wants_copy(void) { return false; }
+static inline void f4k_grab(const void *p, bool gpu, uint64_t seq) { (void)p; (void)gpu; (void)seq; }
+static inline void f4k_fg_image_written(const char *p, uint64_t s, const char *k, uint32_t g, bool w, unsigned long long ms)
+{ (void)p; (void)s; (void)k; (void)g; (void)w; (void)ms; }
+static inline void f4k_poll(void) {}
+static inline void f4k_tick(void) {}
+static inline void f4v_poll(void) {}
+static inline void f4v_tick(void) {}
+static inline void gs_frame_interval(uint64_t dt, uint64_t vb) { (void)dt; (void)vb; }
+static inline uint32_t f5_gens_cap(void) { return 0u; }
+static bool g_f4o_live = false;
+static bool g_fg_lguard = false;
+static bool g_fg_size_blocked = false;
+static inline uint32_t f4v_next_buf_n(uint32_t *rr, uint32_t nbuf, int pin, uint64_t *skips)
+{
+    (void)pin; (void)skips;
+    const uint32_t n = nbuf ? nbuf : 4u;
+    const uint32_t b = (*rr) % n;
+    *rr = (b + 1u) % n;
+    return b;
+}
+static inline uint32_t f5p_take(uint32_t *rr, int pin, uint64_t *skips, uint32_t reserved,
+                                const int64_t last[4], uint64_t flips, int64_t p)
+{
+    (void)pin; (void)skips; (void)reserved; (void)last; (void)flips; (void)p;
+    const uint32_t b = (*rr) & 3u;
+    *rr = (b + 1u) & 3u;
+    return b;
+}
+#endif
 #define F4V_BUSY() false
 #endif
 static uint64_t g_gate_waits = 0, g_gate_wait_ns = 0, g_gate_timeouts = 0, g_gate_run = 0;
@@ -452,9 +493,11 @@ static void start_hk_thread(void)
 #endif
 #include "lsfg_hdr.inc" /* LSFG with 10-bit (HDR) display buffers: its views read/written as 2_10_10_10 per block */
 #include "post_rcas.inc" /* FidelityFX RCAS sharpening + optional color/contrast polish (SDR + 10-bit HDR) */
+#include "cargloss.inc" /* glossy cars by program swap (route C, private branch): R3 + Up, /data/viceFx/ps5-fg-cargloss-* */
+#elif defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+#include "revo_hdr_detect.h" /* RevoFX V2.1: standalone 10-bit HDR10 / 8-bit SDR display-buffer detection */
 #endif
 #include "padhook.inc" /* remote camera control for unattended testing (/data/viceFx/ps5-framegen-logs/ps5-fg-pad.txt) */
-#include "cargloss.inc" /* glossy cars by program swap (route C, private branch): R3 + Up, /data/viceFx/ps5-fg-cargloss-* */
 
 static int64_t vo_pending(int32_t handle)
 {
@@ -568,7 +611,9 @@ __attribute__((target("avx2,clflushopt"))) static void frame_copy(void *dst, con
 
 #include "antilag.inc" /* Anti-Lag 2 / Reflex-style pre-input pacer (/data/viceFx/ps5-fg-antilag) */
 #include "menu.inc" /* the in-game menu: pad hook, the /data switches, blended into every shown frame while open */
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
 #include "stab.inc" /* the settings tab: the WindyFilm rows in the game's own Settings menu (/data/viceFx/ps5-fg-stab) */
+#endif
 
 /* ---- spacing of the flips inside one block (VRR-safe, no switch) ----
  * A block is the generated flip(s) and then the real one. They used to be submitted back to back and left to
@@ -1107,14 +1152,18 @@ static const char *fg_off_reason(void)
  * limiter to (gens + 1) vblanks, never shorter than the game's frame (so OFF keeps the game's own pace, not the
  * refresh); going from none back to some restarts LSFG's history (Reset), so it
  * never interpolates across the frames it skipped. */
+#if G6_FSR4_F4 && (!defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY)
+static uint32_t f5_gens_cap(void); /* fsr4/fsr4_f4s.inc (F5): the generated frames a real one may carry, 0..2 (3: x4) */
+#endif
 #if G6_FSR4_F4
 static void f4_poll(void); /* fsr4/fsr4_f4.inc (included below, after the inline block's declarations) */
 static void f4_tick(void);
-static uint32_t f5_gens_cap(void); /* fsr4/fsr4_f4s.inc (F5): the generated frames a real one may carry, 0..2 (3: x4) */
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
 static void f4k_poll(void); /* fsr4/fsr4_f4k.inc: the comparison capture (F4k) */
 static void f4k_tick(void);
 static void f4v_poll(void); /* fsr4/fsr4_f4v.inc: the remote screenshot (F4v) */
 static void f4v_tick(void);
+#endif
 #endif
 #if G6_FSR4_F4
 /* F5c: dynamic frame generation's poll (the worker, twice a second). A window = the frames since the last poll: the
@@ -1640,9 +1689,11 @@ static void poll_live_switches(void)
 #if G6_MVFG
     mvfg_poll();
     post_rcas_poll();
+    cg_poll(); /* cargloss.inc: the glossy-car mode, its tables and copies */
+#elif defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    revo_hdr_poll();
 #endif
     padhook_poll();
-    cg_poll(); /* cargloss.inc: the glossy-car mode, its tables and copies */
     antilag_poll();
 #if G6_FSR4_F4
     f4_poll();
@@ -2134,14 +2185,18 @@ static void inline_chain_into(void *cb, const uint32_t *label, uint64_t prev)
 
 #if G6_FSR4_F4
 #include "fsr4_f4.inc" /* FSR4 fork, F4: the student chain over the game's TAA output, in the game's own stream */
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
 #include "fsr4_f4k.inc" /* F4k: the comparison capture (one shot per upscaler, the camera still) */
 #include "fsr4_f4s.inc" /* F4s: FSR 3.1 frame generation beside FSR4 (dry) and the FG block's GPU timestamps */
 #if G6_FSR4_FG && G6_FSR4_LSFG
 #include "fsr4_f4t.inc" /* F4t: LSFG 3.1 beside FSR4 (G6_FSR4_LSFG=1, the owner's console only) */
 #endif
+#endif
 #include "fsr4_rstat.inc" /* the OnionHEN overlay's DRAWS and GPU TIME, measured in the game (stat-unit design) */
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
 #include "fsr4_f4v.inc" /* F4v: the remote screenshot - the display buffer just flipped, saved by mvview's writer */
 #include "gfxset.inc" /* F4z: the game's graphics settings (the payload's probe) and an A/B record per change */
+#endif
 #endif
 
 static void inline_counters_append(void)
@@ -2848,7 +2903,7 @@ static void present_frame_job(const frame_job &j)
 #endif
 #if G6_MVVIEW
     /* the calibration copies this frame's ring image BEFORE it is presented: once it is, the worker may refill it */
-#if G6_MVFG
+#if G6_MVFG || (defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY)
     cal_after_present(j.seq, chain_ran, real, g_fg_hdr); /* 10-bit frames: fetch_calib.py unpacks 2:10:10:10 */
 #else
     cal_after_present(j.seq, chain_ran, real, false);

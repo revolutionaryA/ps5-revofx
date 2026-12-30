@@ -77,21 +77,31 @@ struct revo_web {
 };
 
 static const char *const k_revo_web_switches[] = {
+    /* Core upscaler & frame rate */
     "antilag",
     "revo-120hz",
     "revo-fixed30",
-    "f4-soliz",
-    "ul-out4k",
     "revo-2k-only",
+    "output-4k",
+    "render-1080",
+    "render-720",
+    /* Independent visual cleanup & patches */
+    "revo-vig-on",
+    "revo-ca-on",
+    "revo-grain-on",
     "patch-noblur",
-    "patch-weather",
+    "patch-weather-off",
+    "patch-skipintro",
+    /* Emergency A5 overrides (hidden from in-game menu) */
+    "fsr4-run-taa",
+    "upscale-reset",
 };
 #define REVO_WEB_NSWITCHES (sizeof(k_revo_web_switches) / sizeof(k_revo_web_switches[0]))
 
 static const char k_revo_web_html[] =
     "<!doctype html><html lang=zh><head><meta charset=utf-8>"
     "<meta name=viewport content='width=device-width,initial-scale=1'>"
-    "<title>RevoFX V1.1</title><style>"
+    "<title>RevoFX V2.1</title><style>"
     ":root{color-scheme:dark;--bg:#0b0e16;--card:#141a28;--bd:#27324a;--tx:#e8edf7;--mu:#8e9bb6;--ac:#4cc9f0;--ok:#34d399;--er:#f87171}"
     "*{box-sizing:border-box}body{margin:0;padding:12px;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--tx)}"
     "h1{margin:0 0 8px;font-size:18px;letter-spacing:.4px}h2{margin:0 0 8px;font-size:13px;color:var(--mu);text-transform:uppercase}"
@@ -106,25 +116,35 @@ static const char k_revo_web_html[] =
     ".st{font-size:12px;color:var(--mu)}.ok{color:var(--ok)}.er{color:var(--er)}"
     "input{width:110px;padding:5px 8px;border-radius:8px;border:1px solid var(--bd);background:#090c13;color:var(--tx)}"
     "</style></head><body>"
-    "<h1>RevoFX V1.1 <span class=st id=st>...</span></h1>"
+    "<h1>RevoFX V2.1 <span class=st id=st>...</span></h1>"
     "<div class=card><h2>Status / 实时状态</h2>"
     "<div id=pinbox style='display:none;margin-bottom:8px'>PIN: <input id=pin maxlength=6> <button class=btn onclick='savePin()'>OK</button></div>"
     "<div class=st id=info>Loading...</div><pre id=sum style='margin-top:8px;max-height:110px'></pre></div>"
-    "<div class=card><h2>Switches / 运行开关</h2><div id=sw></div></div>"
+    "<div class=card><h2>Core / 核心超分与帧率</h2><div id=sw1></div></div>"
+    "<div class=card><h2>Visuals / 画面净化与补丁</h2><div id=sw2></div></div>"
+    "<div class=card><h2>Emergency / 高级应急 (A5)</h2><div id=sw3></div></div>"
     "<div class=card><h2>Logs / 实时日志</h2><div class=tabs id=tabs></div>"
     "<div style='display:flex;gap:8px;margin-bottom:8px'>"
     "<button class=btn onclick='loadLog(cur)'>Refresh / 刷新</button>"
     "<a class=btn id=dl href='#'>report.zip</a></div><pre id=log>-</pre></div>"
     "<script>"
-    "const NAMES=[['antilag','Anti-Lag (低延迟)'],['revo-120hz','120Hz HDMI (菜单120帧/切信号会黑屏)'],"
-    "['revo-fixed30','Fixed 30 ALL (全30帧)'],"
-    "['f4-soliz','FSR4-SOLIZ 模型'],['ul-out4k','Output 4K (输出4K)'],"
-    "['revo-2k-only','2K-Only VRAM (仅2K显存)'],['patch-noblur','No Motion Blur (关模糊)'],"
-    "['patch-weather','Dynamic Weather (动态天气)']];"
+    "const G1=[['antilag','Anti-Lag (低延迟)'],['revo-120hz','120Hz HDMI (切信号黑屏)'],"
+    "['revo-fixed30','Fixed 30 ALL (全30帧)'],['revo-2k-only','2K-Only VRAM (仅2K显存)'],"
+    "['output-4k','Output 4K (输出4K)'],['render-1080','Render 1080P (渲染1080P)'],['render-720','Render 720P (渲染720P)']];"
+    "const G2=[['revo-vig-on','保留原版暗角 (默认关)'],['revo-ca-on','保留原版色差 (默认关)'],"
+    "['revo-grain-on','保留原版胶片颗粒 (默认关)'],['patch-noblur','关闭动态模糊 (默认开)'],"
+    "['patch-weather-off','关闭动态天气 (默认开)'],['patch-skipintro','跳过片头']];"
+    "const G3=[['fsr4-run-taa','应急: 不跳过原生 TAA'],['upscale-reset','应急: 重启重置超分']];"
     "const LOGS=['hitch','run','fsr4','loader','auto'];let cur='hitch';"
     "let K=new URLSearchParams(location.search).get('k')||localStorage.getItem('rk')||'';"
     "if(K)localStorage.setItem('rk',K);"
     "function savePin(){K=document.getElementById('pin').value.trim();localStorage.setItem('rk',K);refresh();}"
+    "function fillGrp(elId,list,d){const el=document.getElementById(elId);el.innerHTML='';"
+    "list.forEach(([id,lbl])=>{const on=!!(d.switches&&d.switches[id]);"
+    "const row=document.createElement('div');row.className='row';"
+    "const sp=document.createElement('span');sp.textContent=lbl;"
+    "const bt=document.createElement('button');bt.className='pill'+(on?' on':'');bt.textContent=on?'ON':'OFF';"
+    "bt.onclick=()=>setSw(id,on?0:1);row.append(sp,bt);el.append(row);});}"
     "async function refresh(){"
     "try{const r=await fetch('/api/state?k='+encodeURIComponent(K));"
     "if(r.status===401||r.status===429){document.getElementById('pinbox').style.display='block';"
@@ -134,12 +154,7 @@ static const char k_revo_web_html[] =
     "document.getElementById('st').innerHTML=d.game_running?'<span class=ok>IN GAME</span>':'IDLE';"
     "document.getElementById('info').textContent='Health: '+(d.healthy?'OK (>=300f)':'Pending')+' · Port '+d.port;"
     "document.getElementById('sum').textContent=(d.hitch||'no hitch log')+'\\n'+(d.run||'no run log');"
-    "const sw=document.getElementById('sw');sw.innerHTML='';"
-    "NAMES.forEach(([id,lbl])=>{const on=!!(d.switches&&d.switches[id]);"
-    "const row=document.createElement('div');row.className='row';"
-    "const sp=document.createElement('span');sp.textContent=lbl;"
-    "const bt=document.createElement('button');bt.className='pill'+(on?' on':'');bt.textContent=on?'ON':'OFF';"
-    "bt.onclick=()=>setSw(id,on?0:1);row.append(sp,bt);sw.append(row);});"
+    "fillGrp('sw1',G1,d);fillGrp('sw2',G2,d);fillGrp('sw3',G3,d);"
     "document.getElementById('dl').href='/report.zip?k='+encodeURIComponent(K);"
     "}catch(e){document.getElementById('st').textContent='OFFLINE';}}"
     "async function setSw(id,v){await fetch('/api/set?k='+encodeURIComponent(K)+'&sw='+id+'&v='+v,{method:'POST'});refresh();}"

@@ -268,7 +268,7 @@
     ],
     [
       "GAME FPS",
-      "游戏帧率"
+      "游戏帧数"
     ],
     [
       "BOTH",
@@ -1092,7 +1092,7 @@
     ],
     [
       "GAME",
-      "游戏默认"
+      "原版"
     ],
     [
       "MEDIUM",
@@ -3893,6 +3893,42 @@
     [
       "EXTREME",
       "最高"
+    ],
+    [
+      "Visuals & system",
+      "画面与设置"
+    ],
+    [
+      "Vignette",
+      "暗角"
+    ],
+    [
+      "REVO-FX V2.1  ·  FSR4 30FPS",
+      "REVO-FX V2.1 · FSR4 30帧"
+    ],
+    [
+      "FSR4 NATIVE",
+      "FSR4 原生"
+    ],
+    [
+      "Vignette, chromatic aberration, film grain, motion blur,\ndynamic weather, FOV, skip intro, overlay & XML patches.",
+      "暗角、色差、颗粒、动态模糊、\n天气、视野、片头、监控与补丁。"
+    ],
+    [
+      "TOP/BOTTOM: live FPS & frametime bar (at once).\nGAME FPS: the game’s own counter (next launch).",
+      "顶部/底部: 实时帧数条(即时)。\n游戏帧数: 原版计数(下次启动)。"
+    ],
+    [
+      "Screen corner darkening (dark edges).\nOFF by default for a cleaner image. Live.",
+      "屏幕四角暗边。\n默认关闭，画面更清晰。即时生效。"
+    ],
+    [
+      "Color fringing on screen edges.\nOFF by default for sharper edges. Live.",
+      "屏幕边缘色差。\n默认关闭，边缘更清晰。即时生效。"
+    ],
+    [
+      "Native film grain overlay.\nOFF by default for cleaner FSR4 output. Live.",
+      "原生胶片颗粒。\n默认关闭，超分更清晰。即时生效。"
     ]
   ],
   "patterns": [

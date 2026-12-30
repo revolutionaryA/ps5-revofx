@@ -60,7 +60,7 @@ echo "=== 3/5 building RevoFX FSR4-only in-game module (no frame generation) ===
   . "$TC/env.sh"
   export AR="${AR:-$(command -v llvm-ar-18 || command -v llvm-ar)}"
   export REVO_QUALITY_ONLY=1
-  export G6_MULTIGEN=1 G6_INLINE=1 G6_MVFG=1
+  export G6_MULTIGEN=1 G6_INLINE=1 G6_MVVIEW=1 G6_MVFG=0
   export G6_FSR3=0 G6_FSR4_F4=1 G6_FSR4_FG=0 G6_FSR4_LSFG=0
   bash "$M3/setup.sh" > "$TC/setup.log" 2>&1 || { tail -30 "$TC/setup.log"; exit 1; }
   bash "$M3/build-lsfg.sh" > "$TC/module-build.log" 2>&1 || { tail -40 "$TC/module-build.log"; exit 1; }

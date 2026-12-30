@@ -123,7 +123,9 @@ static inline void mv_desc_size(uint32_t d1, uint32_t d2, uint32_t *w, uint32_t 
 #include "upscale_live.inc" /* the output and render, live: slot 10 hook, the game's own reset, the size-change cut */
 #include "lod_bias.inc"     /* the game's own texture LOD bias below the output (/data/viceFx/ps5-fg-lodbias-auto) */
 
+#if G6_MVFG
 static void es_fallback_insert(void); /* mvfg.inc: the early snapshot with the game's own upscaler */
+#endif
 
 /* in place of the fallback upscaler's apply(result, upscaler, inputs): it takes no float arguments (its first
  * use of xmm0 is a load), so forwarding the six integer registers is the whole call */
@@ -200,7 +202,9 @@ static uint64_t mv_apply_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, ui
     const uint64_t r = ((mv_fn6_t)g_mv_orig)(a, b, c, d, e, f);
 #if !G6_FSR4_F4
     if (b == MV_OBJ_FALLBACK)
+#if G6_MVFG
         es_fallback_insert();
+#endif
 #endif
     dcbp_apply_after();
     ul_apply_after(a, b);
@@ -209,7 +213,9 @@ static uint64_t mv_apply_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, ui
     /* merge of v0.9: the early snapshot (mvfg.inc, opt-in: TAA mode / earlysnap-taa) goes in after FSR4's block -
      * f4_apply_after walks the words the upscaler recorded, and the snapshot's would sit among them */
     if (b == MV_OBJ_FALLBACK)
+#if G6_MVFG
         es_fallback_insert();
+#endif
 #else
     (void)f4_inputs;
     (void)f4_cut;
@@ -327,7 +333,7 @@ static volatile bool g_counters_req = false;
  * held presentation for one to four seconds per capture - a visible hitch in every set of a test run) */
 static volatile bool g_cap_write_req = false;
 static void cap_write_set(void); /* loop_label_inline.inc */
-#if G6_FSR4_F4
+#if G6_FSR4_F4 && (!defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY)
 static volatile bool g_f4k_write_req = false; /* F4k: the comparison's staged frame to /data (fsr4/fsr4_f4k.inc) */
 static void f4k_write_now(void);
 static volatile bool g_f4s_write_req = false; /* F4s: the freeze capture's two images to /data (fsr4/fsr4_f4s.inc) */
@@ -346,7 +352,7 @@ static void *mv_writer(void *arg)
             g_counters_req = false;
             write_counters("running");
         }
-#if G6_FSR4_F4
+#if G6_FSR4_F4 && (!defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY)
         /* F4v first: a display buffer stays pinned (the ring one short) until this lets it go */
         if (__atomic_load_n(&g_f4v_write_req, __ATOMIC_ACQUIRE))
         {
@@ -366,7 +372,7 @@ static void *mv_writer(void *arg)
             g_cap_write_req = false;
             continue;
         }
-#if G6_FSR4_F4
+#if G6_FSR4_F4 && (!defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY)
         if (__atomic_load_n(&g_f4k_write_req, __ATOMIC_ACQUIRE))
         {
             f4k_write_now();

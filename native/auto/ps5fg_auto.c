@@ -310,11 +310,13 @@ static void *sensors_thread(void *arg) {
     int logged = 0;
     for (;;) {
         sleep(1);
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
         {
             char fmsg[192];
             if (fan_step(fmsg, sizeof(fmsg)))
                 logf_("%s", fmsg);
         }
+#endif
         if (!sensors_wanted() || find_game() <= 0) {
             sensors_reset();
             continue;
@@ -364,11 +366,11 @@ int main(void) {
         char nmsg[256];
         if (g_web.active && g_web.addr[0])
             snprintf(nmsg, sizeof(nmsg),
-                     "RevoFX V1.1 ready%s.\nWebUI: http://%s/?k=%s",
+                     "RevoFX V2.1 ready%s.\nWebUI: http://%s/?k=%s",
                      was_off ? " (Auto-launch ON again)" : "", g_web.addr, g_web.key);
         else
             snprintf(nmsg, sizeof(nmsg),
-                     "RevoFX V1.1 ready%s.\nLaunch GTA VI whenever you like.",
+                     "RevoFX V2.1 ready%s.\nLaunch GTA VI whenever you like.",
                      was_off ? " (Auto-launch ON again)" : "");
         notify(nmsg);
     }

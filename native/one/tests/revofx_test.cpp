@@ -38,6 +38,9 @@
 #include "../../m3b3/revo_antilag.h"
 #include "../../m3b3/revo_hitch.h"
 #include "../../m3b3/revo_pace.h"
+#define REVO_HOST_TEST 1
+#include "../../m3b3/revo_hdr_detect.h"
+#include "../../m3b3/revo_menu_v2.h"
 #include "../../m3b3/menu_draw.h"
 
 static int g_fails = 0;
@@ -164,71 +167,61 @@ static void test_revo_menu(void)
     s.preset_names[3] = "CUSTOM";
     md_build_pages(s);
 
-    CHECK(g_md_rcount[0] == 8, "RevoFX main page has 8 rows (got %d)", g_md_rcount[0]);
-    CHECK(md_row_of(0, IT_PRESET) == 0 && md_row_of(0, IT_UPSCALE) == 1 && md_row_of(0, IT_GAMEGFX) == 2 &&
-              md_row_of(0, IT_REVOHZ) == 4,
-          "Main page includes Preset, Upscaling, Game Graphics, and Menu FPS / Hz");
-    check_help(MD_IT[IT_REVOHZ].help, "IT_REVOHZ help");
-    CHECK(md_row_of(0, IT_MODE) < 0 && md_row_of(0, IT_F4FG) < 0 && md_row_of(0, IT_FGMULT) < 0 &&
-              md_row_of(0, IT_GEN) < 0,
-          "Main page has zero frame-generation rows");
-    CHECK(g_md_rcount[1] == 6 && md_row_of(1, IT_ANTILAG) == 0 && md_row_of(1, IT_HUD) < 0 && md_row_of(1, IT_GUARD) < 0,
-          "Tuning page has 6 rows with Anti-Lag and zero frame-generation rows");
-    CHECK(md_row_of(2, IT_WEATHER) >= 0 && md_row_of(2, IT_WSTORY) < 0,
-          "Game patches keeps Dynamic weather and omits Story Mode Weather Fix");
-    CHECK(md_row_of(4, IT_REVO2K) >= 0 && md_row_of(4, IT_F4K_FG) < 0,
-          "Upscaling page replaces dead IT_F4K_FG with IT_REVO2K (2K-only VRAM boost)");
-    check_help(MD_IT[IT_REVO2K].help, "IT_REVO2K help");
-    check_help(MD_IT[IT_BLUR].help, "IT_BLUR help");
-    check_help(MD_IT[IT_LODBIAS].help, "IT_LODBIAS help");
-
-    md_gg g = {};
-    g.on = true, g.preset = 0, g.full = true, g.untested = true, g.up_ok = true;
-    g.on_start = true, g.any_start = true;
-    g.live.allow = true, g.live.installed = true, g.live.tab_ok = true, g.live.runs = 1, g.live.ver = 3;
-    for (int i = 0; i < SS3_NROWS; i++)
+    /* RevoFX V2.1 minimal 2-page menu checks (with render_top = 0 -> 10 rows on Page 0) */
+    CHECK(g_md_rcount[0] == 10, "V2.1 main page has 10 rows with render (got %d)", g_md_rcount[0]);
+    CHECK(md_row_of(0, IT_UPSCALER) == 0 && md_row_of(0, IT_OUTPUT) == 1 && md_row_of(0, IT_RENDER) == 2 &&
+              md_row_of(0, IT_LODBIAS) == 3 && md_row_of(0, IT_RCAS) == 4 && md_row_of(0, IT_REVO2K) == 5 &&
+              md_row_of(0, IT_REVOHZ) == 6 && md_row_of(0, IT_ANTILAG) == 7 && md_row_of(0, IT_TUNING) == 8 &&
+              md_row_of(0, IT_LANG) == 9,
+          "V2.1 Page 0 exact order");
+    /* Verify removed rows are absent everywhere on Page 0 & Page 1 */
+    const int removed_ids[] = {IT_MODE, IT_F4FG, IT_FGMULT, IT_GEN, IT_PRESET, IT_GAMEGFX, IT_SAVE,
+                               IT_FAN, IT_F4TAA, IT_ULKEEP, IT_OVLPOS, IT_LOOKWORLD, IT_ORIGGAME,
+                               IT_F4K_CMP, IT_F4K_FG, IT_F4R_KIT, IT_RES, IT_F4LUP, IT_AUTO, IT_WSTORY};
+    for (size_t k = 0; k < sizeof(removed_ids) / sizeof(removed_ids[0]); k++)
     {
-        const ss_row *r = &k_ss_rows[i];
-        g.live.game[r->bit] = g.live.now[r->bit] = r->type == SS_T_QUALITY ? 2u : r->type == SS_T_BOOL ? 1u : 1u;
-        ss_bit_set(&g.live.game_known, r->bit);
-        ss_bit_set(&g.live.now_known, r->bit);
+        CHECK(md_row_of(0, removed_ids[k]) < 0 && md_row_of(1, removed_ids[k]) < 0,
+              "removed item %d must not appear on Page 0 or Page 1", removed_ids[k]);
     }
-    md_build_gg_pages(g);
+    CHECK(g_md_rcount[1] == 10, "V2.1 Page 1 (Visuals & system) has 10 rows (got %d)", g_md_rcount[1]);
+    CHECK(md_row_of(1, IT_VIGNETTE) == 0 && md_row_of(1, IT_CA) == 1 && md_row_of(1, IT_GRAIN) == 2 &&
+              md_row_of(1, IT_BLUR) == 3 && md_row_of(1, IT_WEATHER) == 4 && md_row_of(1, IT_FOV) == 5 &&
+              md_row_of(1, IT_SKIPINTRO) == 6 && md_row_of(1, IT_OVERLAY) == 7 && md_row_of(1, IT_MENUKEY) == 8 &&
+              md_row_of(1, IT_XML) == 9,
+          "V2.1 Page 1 exact order");
+    CHECK(g_md_rcount[2] == 0 && g_md_rcount[4] == 0, "V2.1 legacy pages 2 & 4 are empty");
+    /* Verify Page 0 without render row drops cleanly to 8 rows */
+    s.render_top = -1;
+    md_build_pages(s);
+    CHECK(g_md_rcount[0] == 8 && md_row_of(0, IT_RENDER) < 0 && md_row_of(0, IT_LODBIAS) < 0,
+          "V2.1 Page 0 has 8 rows when render_top < 0 (got %d)", g_md_rcount[0]);
+    s.render_top = 0;
+    md_build_pages(s);
 
-    CHECK(MD_GG_NPRESETS == 5, "5 RevoFX Game Graphics presets");
-    CHECK(g_md_rcount[MD_GG] == 9, "Game Graphics hub has 9 rows (got %d)", g_md_rcount[MD_GG]);
-    for (int p = MD_GG; p < MD_GG + MD_GG_NPAGES; p++)
+    /* Validate help text widths and labels across Page 0 & Page 1 */
+    for (int p = 0; p < 2; p++)
     {
-        CHECK(g_md_rcount[p] <= MD_MAX_ITEMS, "page %d has %d rows (> 10)", p, g_md_rcount[p]);
         for (int i = 0; i < g_md_rcount[p]; i++)
         {
             char where[64], caps[128];
-            snprintf(where, sizeof(where), "page %d row %d", p, i);
+            snprintf(where, sizeof(where), "V2.1 page %d row %d", p, i);
             check_help(g_md_rows[p][i].help, where);
             const char *l = md_caps(g_md_rows[p][i].label, caps, sizeof(caps));
             CHECK(md_text_w(MF_ROW, l, 0.f) <= 520.f, "%s label \"%s\" > 520 px", where, l);
         }
     }
+    check_help(MD_IT[IT_REVOHZ].help, "IT_REVOHZ help");
+    check_help(MD_IT[IT_REVO2K].help, "IT_REVO2K help");
+    check_help(MD_IT[IT_VIGNETTE].help, "IT_VIGNETTE help");
+    check_help(MD_IT[IT_CA].help, "IT_CA help");
+    check_help(MD_IT[IT_GRAIN].help, "IT_GRAIN help");
+    check_help(MD_IT[IT_OVERLAY].help, "IT_OVERLAY help");
 
-    /* Check fuse-tripped help text too (preset 1 = 2K30 ULTRA) */
-    g.preset = 1;
-    g.up_ok = false;
-    md_build_gg_pages(g);
-    check_help(g_md_rows[MD_GG][1].help, "fuse-tripped preset help");
-
-    /* Check md_gg_back returns page 0 (Main) IT_GAMEGFX */
-    int back_row = -1;
-    CHECK(md_gg_back(MD_GG, &back_row) == 0 && back_row == md_row_of(0, IT_GAMEGFX),
-          "Circle on MD_GG returns to Main page IT_GAMEGFX");
-
-    /* Render pages 0, 1, 2, 4, and all MD_GG pages under ASan + UBSan */
-    g.up_ok = true;
-    md_build_gg_pages(g);
-    const int pages_to_render[] = {0, 1, 2, 4, MD_GG, MD_GG + 1, MD_GG + 2, MD_GG + 3, MD_GG + 4, MD_GG + 5, MD_GG + 6};
-    for (size_t k = 0; k < sizeof(pages_to_render) / sizeof(pages_to_render[0]); k++)
+    /* Render Page 0 & Page 1 under ASan + UBSan */
+    for (int p = 0; p < 2; p++)
     {
         md_view v = {};
-        v.page = pages_to_render[k];
+        v.page = p;
         v.sel = 0;
         v.real_fps = 30;
         v.gen_fps = 0;
@@ -493,8 +486,10 @@ static void test_revo_web(void)
 
     /* 1. GET / serves HTML without PIN */
     CHECK(web_exchange(&w, "GET / HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp)) > 0 &&
-              strstr(resp, "200 OK") && strstr(resp, "RevoFX V1.1"),
-          "WebUI GET / serves HTML");
+              strstr(resp, "200 OK") && strstr(resp, "RevoFX V2.1") && strstr(resp, "fsr4-run-taa"),
+          "WebUI GET / serves V2.1 HTML");
+    /* 1b. Verify HTML fits comfortably in static response buffer without truncation */
+    CHECK(strlen(k_revo_web_html) < 14000u, "WebUI HTML size %zu fits static buffer", strlen(k_revo_web_html));
     /* 2. Missing PIN returns 401 */
     CHECK(web_exchange(&w, "GET /api/state HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp)) > 0 &&
               strstr(resp, "401 Unauthorized"),
@@ -513,6 +508,13 @@ static void test_revo_web(void)
     snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=../evil&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 && strstr(resp, "400 Bad Request"),
           "WebUI rejects disallowed switch name");
+    /* 5b. Verify V2.1 independent visual & emergency A5 switches are allowlisted */
+    snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=revo-ca-on&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 && strstr(resp, "200 OK") && strstr(resp, "\"revo-ca-on\":1"),
+          "WebUI allows revo-ca-on");
+    snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=fsr4-run-taa&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 && strstr(resp, "200 OK") && strstr(resp, "\"fsr4-run-taa\":1"),
+          "WebUI allows emergency fsr4-run-taa");
     /* 6. GET /api/log?f=hitch returns log contents */
     snprintf(req, sizeof(req), "GET /api/log?k=%s&f=hitch HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
@@ -557,6 +559,42 @@ static void test_revo_load_ui(void)
     }
 }
 
+static void test_revo_v2_helpers(void)
+{
+    /* Unified overlay round-trip */
+    for (int v = 0; v < REVO_OVL_COUNT; v++)
+    {
+        bool st = false, gf = false, bot = false;
+        revo_ovl_to_switches(v, &st, &gf, &bot);
+        CHECK(revo_ovl_from_switches(st, gf, bot) == v, "overlay round-trip %d", v);
+    }
+    /* 3 independent visual flags -> g_lk */
+    int vig = -1, lens = -1, grain = -1;
+    revo_visual_flags_to_lk(false, false, false, &vig, &lens, &grain);
+    CHECK(vig == 0 && lens == 0 && grain == 0 && !revo_visual_all_stock(false, false, false),
+          "visual defaults all OFF");
+    revo_visual_flags_to_lk(true, false, true, &vig, &lens, &grain);
+    CHECK(vig == 100 && lens == 0 && grain == 1 && !revo_visual_all_stock(true, false, true),
+          "independent visual toggles");
+    CHECK(revo_visual_all_stock(true, true, true), "all stock detected");
+    /* A5 locked defaults */
+    CHECK(revo_skip_taa_effective(false) && !revo_skip_taa_effective(true), "A5 skip-taa lock");
+    CHECK(revo_keep_upscale_effective(false) && !revo_keep_upscale_effective(true), "A5 keep lock");
+    /* HDR10/SDR classifier & 3-poll hysteresis */
+    CHECK(revo_hdr_classify(4096u, 0u, 4096u) == 1, "10-bit HDR10 classified as 1");
+    CHECK(revo_hdr_classify(4096u, 4096u, 4096u) == 0, "8-bit SDR (alpha=0xff) classified as 0");
+    CHECK(revo_hdr_classify(0u, 0u, 4096u) == 0, "8-bit SDR (alpha=0x00) classified as 0");
+    CHECK(revo_hdr_classify(3000u, 100u, 4096u) == -1, "mixed sample undecided");
+    CHECK(revo_hdr_classify(0u, 0u, 0u) == -1, "zero sample undecided");
+    bool hdr = false;
+    int votes = 0;
+    CHECK(!revo_hdr_vote_step(-1, 1, &hdr, &votes) && !hdr && votes == 1, "hdr vote 1/3");
+    CHECK(!revo_hdr_vote_step(-1, 1, &hdr, &votes) && !hdr && votes == 2, "hdr vote 2/3");
+    CHECK(revo_hdr_vote_step(-1, 1, &hdr, &votes) && hdr && votes == 0, "hdr vote 3/3 flips ON");
+    CHECK(revo_hdr_vote_step(0, 1, &hdr, &votes) && !hdr, "force SDR overrides immediately");
+    CHECK(revo_hdr_vote_step(1, 0, &hdr, &votes) && hdr, "force HDR overrides immediately");
+}
+
 int main(void)
 {
     test_revo_tables();
@@ -568,6 +606,7 @@ int main(void)
     test_revo_guard();
     test_revo_web();
     test_revo_load_ui();
+    test_revo_v2_helpers();
     printf("revofx_test: %s (%d checks, %d failed)\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

@@ -609,8 +609,14 @@ static inline uint32_t f4_hm_word_now(void)
     const uint32_t w = __atomic_load_n(&g_f4_hm_word, __ATOMIC_ACQUIRE);
     if (w == 0u)
         return 0u;
-    const bool hdr = g_fg_hdr && __atomic_load_n(&g_fg_reg_fmt, __ATOMIC_ACQUIRE) == 1 && !g_fg_fmt_block &&
+    const bool hdr = g_fg_hdr &&
+#if G6_MVFG
+                     __atomic_load_n(&g_fg_reg_fmt, __ATOMIC_ACQUIRE) == 1 && !g_fg_fmt_block &&
                      !g_fg_veto_clash && __atomic_load_n(&g_fg_hdr_votes, __ATOMIC_ACQUIRE) == 0;
+#else
+                     __atomic_load_n(&g_revo_hdr_voted, __ATOMIC_ACQUIRE) &&
+                     __atomic_load_n(&g_revo_hdr_votes, __ATOMIC_ACQUIRE) == 0;
+#endif
     return hdr ? w : 0u;
 }
 /* the render thread's read: atomics only */
@@ -7940,7 +7946,12 @@ static void f4_poll(void)
     __atomic_store_n(&g_f4_rcasdark_off, sw_on(F4_FLAG_RCAS_DARK_OFF) ? 1 : 0, __ATOMIC_RELEASE); /* 2e */
     __atomic_store_n(&g_f4_hist_off, sw_on(F4_FLAG_HIST_OFF) ? 1 : 0, __ATOMIC_RELEASE); /* 2b */
     __atomic_store_n(&g_f4_taa_off, sw_on(F4_FLAG_FILM_TAA_OFF) ? 1 : 0, __ATOMIC_RELEASE); /* FILM-TAA 8.5 */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX V2.1 (A5): SKIP TAA is locked ON by default (avoid double upscaling); emergency opt-out via WebUI. */
+    __atomic_store_n(&g_f4_skiptaa, sw_on("/data/viceFx/ps5-fg-fsr4-run-taa") ? 0 : 1, __ATOMIC_RELEASE);
+#else
     __atomic_store_n(&g_f4_skiptaa, sw_on(F4_FLAG_SKIP_TAA) ? 1 : 0, __ATOMIC_RELEASE); /* F4f, experimental */
+#endif
     {
         /* F4r (P3): the motion factor's file (opened only while the switch cache says it is there) */
         const int k = sw_on(F4R_MVK_FILE) ? f4r_read_int(F4R_MVK_FILE, 1000) : 1000;
