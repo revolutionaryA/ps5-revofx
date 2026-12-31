@@ -1,27 +1,38 @@
-/* revo_stab.inc - RevoFX V2.2 unified native "REVO-FX" tab in GTA VI Pause -> Settings.
+/* revo_stab.inc - RevoFX V3.1 unified 17-item native "REVO-FX" tab in GTA VI Pause -> Settings.
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * Included by loop_label_inline.inc right after menu.inc when REVO_QUALITY_ONLY=1.
- * Reuses the 4 already 01.003.001-verified hook sites in native/one/stab_rows.h & stabhook.inc:
- *   text (0x1f6b348), visit (0x52c0010), collect (0x52bee60), tab (0x51d207e / 0x51d210f).
- * ON by default in V2.2; opt out via /data/viceFx/ps5-fg-stab-off (or WebUI :6160).
- * Zero file I/O, zero malloc, zero locks on game threads.
+ * Uses src/ui/native/revo_stab.h + src/config/revo_config.h + src/display/revo_display_policy.h.
+ *   - ZERO file I/O on game UI or flip threads: atomic revofx.cfg saves & status JSON snapshots
+ *     run exclusively on the worker/hk thread inside revo_stab_poll().
+ *   - 500 ms debounce for high-cost Upscaling mode switches (revo_cfg_upscale_debounce).
+ *   - Bidirectional sync with Phone WebUI (:6160) via monotonic revision merging.
  */
 #include "revo_stab.h"
 #include "stab_rows.h"
 
-#define REVO_STAB_LOG "/data/viceFx/ps5-framegen-logs/ps5-worker.txt"
+#define REVO_STAB_LOG      "/data/viceFx/ps5-framegen-logs/ps5-worker.txt"
 #define REVO_STAB_OFF_FILE "/data/viceFx/ps5-fg-stab-off"
-#define STAB_VA_POOL 0xAFAC7B0u
-#define STAB_VA_ALLOC 0x6B700u
-#define STAB_VA_TAB_CTOR 0xAB31A0u
-#define STAB_VA_TAB_VT 0xA0DD8C0u
-#define STAB_VA_TAB_VT10 0xA0CCF00u
-#define STAB_VA_TAB_ADD 0x21C6600u
-#define STAB_HASH_CHOICE 0x374DA11Du
+#define STAB_VA_POOL       0xAFAC7B0u
+#define STAB_VA_ALLOC      0x6B700u
+#define STAB_VA_TAB_CTOR   0xAB31A0u
+#define STAB_VA_TAB_VT     0xA0DD8C0u
+#define STAB_VA_TAB_VT10   0xA0CCF00u
+#define STAB_VA_TAB_ADD    0x21C6600u
+#define STAB_HASH_CHOICE   0x374DA11Du
 
 extern "C" __attribute__((used, aligned(64))) volatile stab_shared g_stab_shared = {
     STAB_SHARED_MAGIC, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+
+static struct revo_config g_revo_cfg = {};
+static struct revo_display_caps g_revo_dcaps = {};
+static struct revo_display_plan g_revo_dplan = {};
+static struct revo_cfg_upscale_debounce g_revo_ups_deb = {};
+static volatile uint32_t g_revo_cfg_dirty = 0u;
+static volatile uint32_t g_revo_rebuild_req = 0u;
+static volatile uint32_t g_revo_cfg_loaded = 0u;
+static int g_revo_ups_status = REVO_ST_APPLIED;
+static uint64_t g_revo_status_last_tsc = 0u;
+static uint64_t g_revo_cfg_poll_tsc = 0u;
 
 static revo_stab_state g_rstab = {};
 static uint64_t g_rstab_members[REVO_STAB_NROWS][32] __attribute__((aligned(16)));
@@ -63,8 +74,35 @@ static bool rstab_pool(uint32_t *cap, uint32_t *taken)
     *taken = *(volatile const uint32_t *)(uintptr_t)(pool + 0x10);
     return revo_stab_pool_sane(pool, *cap, *taken);
 }
+static inline uint64_t rstab_now_ms(void)
+{
+    return g_tsc_hz ? (tsc() / (g_tsc_hz / 1000ull)) : 0ull;
+}
 
-/* ---- Attribute object vtable ---- */
+static void rstab_update_caps_from_runtime(void)
+{
+    const double hz = g_vblank_ticks ? (double)g_tsc_hz / (double)g_vblank_ticks : 60.0;
+    const uint32_t cur_hz = (hz >= 100.0) ? 120u : 60u;
+    const bool is_4k = (g_out_pick == OUT_4K);
+    g_revo_dcaps.current_w = is_4k ? 3840u : 2560u;
+    g_revo_dcaps.current_h = is_4k ? 2160u : 1440u;
+    g_revo_dcaps.current_hz = cur_hz;
+    g_revo_dcaps.has_4k60 = (is_4k || g_hz_offered || g_revo_dcaps.has_4k60) ? 1 : 0;
+    g_revo_dcaps.has_4k120 = (is_4k && cur_hz >= 120u) ? 1 : g_revo_dcaps.has_4k120;
+    g_revo_dcaps.has_1440p60 = 1;
+    g_revo_dcaps.has_1440p120 = (g_hz_offered || cur_hz >= 120u) ? 1 : 0;
+    g_revo_dcaps.hdr_on = menu_hdr_now() ? 1 : 0;
+    struct revo_vrr_status vst;
+    memset(&vst, 0, sizeof(vst));
+    (void)revo_vrr_probe(REVO_VRR_DIR, &vst);
+    g_revo_dcaps.vrr_supported = vst.dir_present;
+    g_revo_dcaps.vrr_active = vst.lfc_active;
+    g_revo_dcaps.lfc_active = vst.lfc_active;
+    g_revo_dcaps.lfc_user_off = vst.lfc_off;
+    revo_display_resolve(&g_revo_dcaps, &g_revo_cfg, &g_revo_dplan);
+}
+
+/* ---- Attribute object vtable matching GTA VI stab.h ABI ---- */
 extern "C" __attribute__((used)) const uint32_t *rstab_attr_get_c(const revo_stab_attr *a, uint32_t id)
 {
     const revo_stab_ids k = {rstab_game_u32(0xE799360u), rstab_game_u32(0xE799380u), rstab_game_u32(0xE799384u),
@@ -199,77 +237,50 @@ __asm__(".text\n"
         "  call *0x80(%rax)\n"
         "  jmp *g_stab_shared+8(%rip)\n");
 
-/* ---- Bidirectional sync helpers (under mpad_lock) ---- */
-static void rstab_read_picks(int p[REVO_STAB_NROWS])
+static void rstab_apply_cfg_to_runtime(const struct revo_config *cfg, uint32_t mask, bool apply_upscaling_now)
 {
-    p[RS_UPSCALER] = g_ival[IT_UPSCALER];
-    p[RS_OUTPUT] = g_out_pick;
-    p[RS_RENDER] = g_render_size;
-    p[RS_LODBIAS] = g_ival[IT_LODBIAS];
-    p[RS_RCAS] = g_ival[IT_RCAS];
-    p[RS_REVO2K] = g_ival[IT_REVO2K];
-    p[RS_REVOHZ] = g_ival[IT_REVOHZ];
-    p[RS_ANTILAG] = g_ival[IT_ANTILAG];
-    p[RS_VIGNETTE] = g_ival[IT_VIGNETTE];
-    p[RS_CA] = g_ival[IT_CA];
-    p[RS_GRAIN] = g_ival[IT_GRAIN];
-    p[RS_BLUR] = g_ival[IT_BLUR];
-    p[RS_WEATHER] = g_ival[IT_WEATHER];
-    p[RS_FOV] = g_ival[IT_FOV];
-    p[RS_OVERLAY] = g_ival[IT_OVERLAY];
-}
-
-static void rstab_apply_picks(const int p[REVO_STAB_NROWS], uint32_t mask)
-{
-    if (!mask)
-        return;
-    if (mask & (1u << RS_UPSCALER)) g_ival[IT_UPSCALER] = p[RS_UPSCALER];
-    if (mask & (1u << RS_OUTPUT))   g_out_pick = p[RS_OUTPUT];
-    if (mask & (1u << RS_RENDER))   g_render_size = p[RS_RENDER];
-    if (mask & (1u << RS_LODBIAS))  g_ival[IT_LODBIAS] = p[RS_LODBIAS];
-    if (mask & (1u << RS_RCAS))     g_ival[IT_RCAS] = p[RS_RCAS];
-    if (mask & (1u << RS_REVO2K))   g_ival[IT_REVO2K] = p[RS_REVO2K];
-    if (mask & (1u << RS_REVOHZ))   g_ival[IT_REVOHZ] = p[RS_REVOHZ];
-    if (mask & (1u << RS_ANTILAG))  g_ival[IT_ANTILAG] = p[RS_ANTILAG];
-    if (mask & (1u << RS_VIGNETTE)) g_ival[IT_VIGNETTE] = p[RS_VIGNETTE];
-    if (mask & (1u << RS_CA))       g_ival[IT_CA] = p[RS_CA];
-    if (mask & (1u << RS_GRAIN))    g_ival[IT_GRAIN] = p[RS_GRAIN];
-    if (mask & (1u << RS_BLUR))     g_ival[IT_BLUR] = p[RS_BLUR];
-    if (mask & (1u << RS_WEATHER))  g_ival[IT_WEATHER] = p[RS_WEATHER];
-    if (mask & (1u << RS_FOV))      g_ival[IT_FOV] = p[RS_FOV];
-    if (mask & (1u << RS_OVERLAY))  g_ival[IT_OVERLAY] = p[RS_OVERLAY];
-    if (mask & ((1u << RS_VIGNETTE) | (1u << RS_CA) | (1u << RS_GRAIN)))
+    if (apply_upscaling_now || (mask & (1u << RCFG_UPSCALING)))
     {
-        revo_visual_flags_to_lk(g_ival[IT_VIGNETTE] == 1, g_ival[IT_CA] == 1, g_ival[IT_GRAIN] == 1,
+        const int eff = (cfg->upscaling == REVO_UPS_AUTO) ? REVO_UPS_FSR4_FULL : cfg->upscaling;
+        if (eff == REVO_UPS_FSR4_FULL)
+            g_ival[IT_UPSCALER] = UPS_FSR4FULL;
+        else if (eff == REVO_UPS_FSR4_SOLIZ)
+            g_ival[IT_UPSCALER] = UPS_FSR4;
+        else if (eff == REVO_UPS_GAME_TAA)
+            g_ival[IT_UPSCALER] = UPS_TAA;
+        else
+            g_ival[IT_UPSCALER] = UPS_OFF;
+    }
+    g_ival[IT_LODBIAS] = cfg->texture_detail ? 1 : 0;
+    g_ival[IT_RCAS] = cfg->sharpness;
+    g_ival[IT_REVOHZ] = cfg->refresh_mode;
+    g_ival[IT_ANTILAG] = cfg->antilag ? 1 : 0;
+    g_ival[IT_FOV] = cfg->fov_idx;
+    g_ival[IT_VIGNETTE] = cfg->vignette ? 1 : 0;
+    g_ival[IT_CA] = cfg->chromatic_aberration ? 1 : 0;
+    g_ival[IT_GRAIN] = cfg->film_grain ? 1 : 0;
+    g_ival[IT_BLUR] = cfg->motion_blur ? BLUR_ON : BLUR_OFF;
+    g_ival[IT_WEATHER] = cfg->dynamic_weather ? 1 : 0;
+    g_ival[IT_SKIPINTRO] = cfg->skip_intro ? 1 : 0;
+    g_ival[IT_OVERLAY] = cfg->perf_overlay;
+    g_ival[IT_LANG] = revo_locale_resolve_lang(cfg->language, 0);
+    __atomic_store_n(&g_revo_loading_ind, cfg->loading_indicator ? 1 : 0, __ATOMIC_RELEASE);
+    if (mask & ((1u << RCFG_VIGNETTE) | (1u << RCFG_CA) | (1u << RCFG_FILM_GRAIN)))
+    {
+        revo_visual_flags_to_lk(cfg->vignette != 0, cfg->chromatic_aberration != 0, cfg->film_grain != 0,
                                 &g_lk.gvig, &g_lk.glens, &g_lk.ggrain);
         __atomic_add_fetch(&g_lk_rev, 1u, __ATOMIC_RELEASE);
     }
     g_menu_values++;
-    menu_refresh();
-}
-
-static void rstab_sync_now(void)
-{
-    mpad_lock();
-    int picks[REVO_STAB_NROWS];
-    rstab_read_picks(picks);
-    const uint32_t ch = revo_stab_sync_step(g_rstab, picks);
-    rstab_apply_picks(picks, ch);
-    mpad_unlock();
-}
-
-static const char *rstab_tr(const char *s)
-{
-    return md_tr_help(s);
 }
 
 static void rstab_build_now(void)
 {
     mpad_lock();
-    int picks[REVO_STAB_NROWS];
-    rstab_read_picks(picks);
-    revo_stab_build(g_rstab, g_rstab_vt, picks, rstab_tr);
-    g_rstab_lang_built = g_ival[IT_LANG];
+    rstab_update_caps_from_runtime();
+    const int lang = revo_locale_resolve_lang(g_revo_cfg.language, 0);
+    revo_stab_build(g_rstab, g_rstab_vt, &g_revo_cfg, &g_revo_dplan, lang, g_revo_ups_status);
+    g_rstab_lang_built = lang;
     for (uint32_t i = 0; i < g_rstab.L.n && i < REVO_STAB_LAB_MAX; i++)
     {
         g_rstab_text[i][0] = GAME_BASE + GB(STAB_VA_TEXT_VT);
@@ -279,13 +290,41 @@ static void rstab_build_now(void)
     mpad_unlock();
 }
 
-/* ---- C entry points invoked on game UI threads ---- */
+static void rstab_sync_now(void)
+{
+    mpad_lock();
+    int restored = 0;
+    const uint32_t ch = revo_stab_sync_cfg(g_rstab, &g_revo_cfg, &restored);
+    if (ch)
+    {
+        /* Defer high-cost upscaling change by 500 ms debounce */
+        if ((ch & (1u << RCFG_UPSCALING)) && !restored)
+        {
+            revo_cfg_deb_request(&g_revo_ups_deb, g_revo_cfg.upscaling, rstab_now_ms());
+            g_revo_ups_status = REVO_ST_APPLYING;
+            rstab_apply_cfg_to_runtime(&g_revo_cfg, ch & ~(1u << RCFG_UPSCALING), false);
+        }
+        else
+        {
+            if (restored)
+                g_revo_ups_status = REVO_ST_DEFAULTS_RESTORED;
+            rstab_apply_cfg_to_runtime(&g_revo_cfg, ch, restored != 0);
+        }
+        __atomic_store_n(&g_revo_cfg_dirty, 1u, __ATOMIC_RELEASE);
+        if (restored || (ch & ((1u << RCFG_LANGUAGE) | (1u << RCFG_REFRESH_MODE) | (1u << RCFG_UPSCALING))))
+            __atomic_store_n(&g_revo_rebuild_req, 1u, __ATOMIC_RELEASE);
+    }
+    mpad_unlock();
+}
+
+/* ---- C entry points invoked on game UI threads (zero file I/O) ---- */
 extern "C" __attribute__((used)) void rstab_tabs_c(void *list, const uint32_t *selected)
 {
     const uint32_t mode = rstab_mode();
     if (!g_rstab_enabled || !rstab_ready() || (mode != STAB_MODE_ON && mode != STAB_MODE_DUMP) || !list)
         return;
-    if (g_rstab_lang_built != g_ival[IT_LANG])
+    const int lang = revo_locale_resolve_lang(g_revo_cfg.language, 0);
+    if (g_rstab_lang_built != lang)
         rstab_build_now();
     else
         rstab_sync_now();
@@ -337,10 +376,12 @@ extern "C" __attribute__((used)) uint64_t rstab_visit_c(uint64_t visitor, uint64
     {
         for (int i = 0; i < REVO_STAB_NROWS; i++)
         {
+            revo_stab_row &r = g_rstab.row[i];
+            if (!r.listed)
+                continue;
             uint32_t cap = 0, taken = 0;
             if (!rstab_pool(&cap, &taken) || !revo_stab_row_fits(cap, taken, g_rstab_per_row))
                 break;
-            revo_stab_row &r = g_rstab.row[i];
             if (!r.member)
             {
                 uint64_t *c = g_rstab_members[i];
@@ -367,7 +408,8 @@ extern "C" __attribute__((used)) uint64_t rstab_collect_c(uint64_t menu, uint64_
     if (ours)
     {
         rstab_sync_now();
-        if (rstab_pool(&cap, &t0) && revo_stab_page_fits(cap, 0u, REVO_STAB_NROWS, 2, g_rstab_per_row))
+        const int nrows = revo_stab_listed_count(g_rstab);
+        if (rstab_pool(&cap, &t0) && revo_stab_page_fits(cap, 0u, nrows, REVO_SEC_COUNT, g_rstab_per_row))
             __atomic_store_n(&g_rstab_wanted, 1u, __ATOMIC_RELEASE);
         else
         {
@@ -382,11 +424,44 @@ extern "C" __attribute__((used)) uint64_t rstab_collect_c(uint64_t menu, uint64_
     return r;
 }
 
+static void revo_stab_write_status(void)
+{
+    struct revo_hitch_stats hs;
+    revo_hitch_compute_percentiles(&g_revo_hitch, &hs);
+    struct revo_cfg_status_snapshot s;
+    memset(&s, 0, sizeof(s));
+    s.render_w = g_revo_dplan.render_w;
+    s.render_h = g_revo_dplan.render_h;
+    s.output_w = g_revo_dplan.output_w;
+    s.output_h = g_revo_dplan.output_h;
+    s.display_hz = g_revo_dcaps.current_hz;
+    s.effective_upscaling = g_revo_dplan.effective_upscaling;
+    s.hdr_on = g_revo_dcaps.hdr_on;
+    s.vrr_active = g_revo_dcaps.vrr_active;
+    s.lfc_active = g_revo_dcaps.lfc_active;
+    s.prefer_hfr_visible = g_revo_dplan.prefer_hfr_visible;
+    s.prefer_hfr_enabled = g_revo_dplan.prefer_hfr_enabled;
+    s.avg_ft_us = hs.avg_us;
+    s.p95_ft_us = hs.p95_us;
+    s.p99_ft_us = hs.p99_us;
+    s.severe_hitches = (uint32_t)g_revo_hitch.severe_hitches;
+    s.real_fps_x10 = (g_mstat_real >= 0) ? (uint32_t)(g_mstat_real * 10) : 0u;
+    s.frames = g_revo_hitch.gameplay_frames;
+    s.status_code = g_revo_ups_status;
+    (void)revo_status_save_atomic(REVO_CFG_STATUS_PATH, &s);
+}
+
 static void revo_stab_start(void)
 {
     if (g_rstab_started)
         return;
     g_rstab_started = true;
+    revo_cfg_defaults(&g_revo_cfg);
+    (void)revo_cfg_load(REVO_CFG_PATH, &g_revo_cfg);
+    __atomic_store_n(&g_revo_cfg_loaded, 1u, __ATOMIC_RELEASE);
+    revo_cfg_deb_init(&g_revo_ups_deb, g_revo_cfg.upscaling);
+    rstab_apply_cfg_to_runtime(&g_revo_cfg, 0xFFFFu, true);
+
     struct stat st;
     g_rstab_enabled = (stat(REVO_STAB_OFF_FILE, &st) != 0);
     g_rstab_vt[0] = (const void *)&rstab_nothing_0;
@@ -426,17 +501,70 @@ static void revo_stab_start(void)
             close(fd);
         }
     }
-    flog(REVO_STAB_LOG, "revo_stab: published REVO-FX native tab (%d rows, %u labels)\n",
-         REVO_STAB_NROWS, (unsigned)g_rstab.L.n);
+    revo_stab_write_status();
+    flog(REVO_STAB_LOG, "revo_stab: published V3.1 REVO-FX native tab (%d/%d listed, %u labels)\n",
+         revo_stab_listed_count(g_rstab), REVO_STAB_NROWS, (unsigned)g_rstab.L.n);
 }
 
+/* Called on worker thread (never game UI or flip thread): handles atomic save, WebUI sync,
+ * 500 ms Upscaling debounce, dynamic tab rebuild, and status JSON snapshot. */
 static void revo_stab_poll(void)
 {
     if (!g_rstab_started)
         revo_stab_start();
-    if (!g_rstab_enabled || !rstab_ready())
-        return;
-    if (g_ival[IT_LANG] != g_rstab_lang_built)
+
+    const uint64_t now = tsc();
+    /* 1. Flush dirty config atomically from native UI */
+    if (__atomic_exchange_n(&g_revo_cfg_dirty, 0u, __ATOMIC_ACQ_REL) != 0u)
+    {
+        mpad_lock();
+        const struct revo_config snap = g_revo_cfg;
+        mpad_unlock();
+        if (revo_cfg_save_atomic(REVO_CFG_PATH, &snap) != 0)
+            flog(REVO_STAB_LOG, "revo_cfg: atomic save failed (%s)\n", REVO_CFG_PATH);
+    }
+
+    /* 2. Poll revofx.cfg once per second for edits from Phone WebUI (:6160) */
+    if (g_revo_cfg_poll_tsc == 0u || TSC_NS(g_revo_cfg_poll_tsc, now) >= 1000000000ull)
+    {
+        g_revo_cfg_poll_tsc = now;
+        struct revo_config disk;
+        if (revo_cfg_load(REVO_CFG_PATH, &disk) == 1)
+        {
+            mpad_lock();
+            const int merged = revo_cfg_merge_newer(&g_revo_cfg, &disk);
+            if (merged)
+            {
+                revo_cfg_deb_request(&g_revo_ups_deb, g_revo_cfg.upscaling, rstab_now_ms());
+                rstab_apply_cfg_to_runtime(&g_revo_cfg, 0xFFFFu & ~(1u << RCFG_UPSCALING), false);
+                __atomic_store_n(&g_revo_rebuild_req, 1u, __ATOMIC_RELEASE);
+            }
+            mpad_unlock();
+        }
+    }
+
+    /* 3. Apply 500 ms debounced Upscaling pick */
+    int deb_val = -1;
+    if (revo_cfg_deb_poll(&g_revo_ups_deb, rstab_now_ms(), &deb_val))
+    {
+        mpad_lock();
+        g_revo_ups_status = REVO_ST_APPLIED;
+        rstab_apply_cfg_to_runtime(&g_revo_cfg, 1u << RCFG_UPSCALING, true);
+        __atomic_store_n(&g_revo_rebuild_req, 1u, __ATOMIC_RELEASE);
+        mpad_unlock();
+    }
+
+    /* 4. Rebuild native tab labels when requested */
+    if (g_rstab_enabled && rstab_ready() &&
+        (__atomic_exchange_n(&g_revo_rebuild_req, 0u, __ATOMIC_ACQ_REL) != 0u ||
+         revo_locale_resolve_lang(g_revo_cfg.language, 0) != g_rstab_lang_built))
         rstab_build_now();
-    rstab_sync_now();
+
+    /* 5. Write structured status JSON snapshot every 1 s */
+    if (g_revo_status_last_tsc == 0u || TSC_NS(g_revo_status_last_tsc, now) >= 1000000000ull)
+    {
+        g_revo_status_last_tsc = now;
+        rstab_update_caps_from_runtime();
+        revo_stab_write_status();
+    }
 }

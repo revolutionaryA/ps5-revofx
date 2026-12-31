@@ -46,6 +46,7 @@
 #include "../../m3b3/revo_vrr.h"
 #include "../../m3b3/revo_config.h"
 #include "../../m3b3/revo_display_policy.h"
+#include "../../src/ui/locale/revo_locale.h"
 #include "../../m3b3/revo_stab.h"
 #include "../../m3b3/menu_draw.h"
 
@@ -428,7 +429,7 @@ static void test_revo_guard(void)
     CHECK(!revo_launch_unhealthy(0, 0, 0), "unwritten launch does not trip fuse");
 }
 
-static int web_exchange(struct revo_web *w, const char *req, char *resp, size_t cap)
+static int web_exchange_g(struct revo_web *w, const char *req, char *resp, size_t cap, int game_running)
 {
     const int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
@@ -451,7 +452,7 @@ static int web_exchange(struct revo_web *w, const char *req, char *resp, size_t 
     size_t got = 0;
     for (int i = 0; i < 40; i++)
     {
-        revo_web_wait_ms(w, 15u, 1, 1);
+        revo_web_wait_ms(w, 15u, game_running, 1);
         struct pollfd pfd = {fd, POLLIN, 0};
         if (poll(&pfd, 1, 5) > 0 && (pfd.revents & (POLLIN | POLLHUP)))
         {
@@ -465,6 +466,11 @@ static int web_exchange(struct revo_web *w, const char *req, char *resp, size_t 
     resp[got] = '\0';
     close(fd);
     return (int)got;
+}
+
+static int web_exchange(struct revo_web *w, const char *req, char *resp, size_t cap)
+{
+    return web_exchange_g(w, req, resp, cap, 1);
 }
 
 static void test_revo_web(void)
@@ -499,49 +505,52 @@ static void test_revo_web(void)
     }
     char req[512], resp[8192];
 
-    /* 1. GET / serves HTML without PIN */
+    /* 1. GET / serves V3.1 HTML without PIN */
     CHECK(web_exchange(&w, "GET / HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp)) > 0 &&
-              strstr(resp, "200 OK") && strstr(resp, "RevoFX V2.4") && strstr(resp, "fsr4-run-taa") &&
-              strstr(resp, "stab-off") && strstr(resp, "vkdbg") && strstr(resp, "nocache") &&
-              strstr(resp, "/api/cache-clear") && strstr(resp, "/api/vrr") && strstr(resp, "revo-60hz"),
-          "WebUI GET / serves V2.4 HTML");
+              strstr(resp, "200 OK") && strstr(resp, "RevoFX V3.1") &&
+              strstr(resp, "/api/config") && strstr(resp, "/api/restore") &&
+              strstr(resp, "/api/cache-clear") && strstr(resp, "/api/vrr"),
+          "WebUI GET / serves V3.1 HTML");
     /* 1b. Verify HTML fits comfortably in static response buffer without truncation */
     CHECK(strlen(k_revo_web_html) < 14000u, "WebUI HTML size %zu fits static buffer", strlen(k_revo_web_html));
     /* 2. Missing PIN returns 401 */
     CHECK(web_exchange(&w, "GET /api/state HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp)) > 0 &&
               strstr(resp, "401 Unauthorized"),
           "WebUI rejects missing PIN with 401");
-    /* 3. Valid PIN returns JSON state */
+    /* 3. Valid PIN returns unified V3.1 JSON state */
     snprintf(req, sizeof(req), "GET /api/state?k=%s HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
-              strstr(resp, "200 OK") && strstr(resp, "\"game_running\":1") && strstr(resp, "\"cache\":") &&
-              strstr(resp, "\"budget\":") && strstr(resp, "\"vrr\":") && strstr(resp, "\"vrr_active\":0") &&
-              strstr(resp, "\"vrr_even\":0") && strstr(resp, "\"vrr_off\":0") && strstr(resp, "\"revo-60hz\":0") &&
+              strstr(resp, "200 OK") && strstr(resp, "\"version\":\"3.1\"") &&
+              strstr(resp, "\"game_running\":1") && strstr(resp, "\"config\":") &&
+              strstr(resp, "\"status\":") && strstr(resp, "\"cache\":") &&
+              strstr(resp, "\"budget\":") && strstr(resp, "\"vrr\":") &&
               strstr(resp, "revo_hitch: frames=300"),
-          "WebUI /api/state returns live JSON with vrr, cache, and budget");
-    /* 4. POST /api/set toggles allowlisted switch */
-    snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=antilag&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+          "WebUI /api/state returns unified V3.1 JSON");
+    /* 4. POST /api/config saves unified revofx.cfg atomically */
+    snprintf(req, sizeof(req), "POST /api/config?k=%s&key=perf_overlay&v=2 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
+              strstr(resp, "200 OK") && strstr(resp, "\"perf_overlay\":2"),
+          "WebUI /api/config sets perf_overlay=BOTTOM");
+    snprintf(req, sizeof(req), "POST /api/config?k=%s&key=antilag&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
               strstr(resp, "200 OK") && strstr(resp, "\"antilag\":1"),
-          "WebUI /api/set enables antilag");
-    /* 5. Reject path-traversal / non-allowlisted switch */
-    snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=../evil&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+          "WebUI /api/config enables antilag");
+    /* 5. Reject invalid setting key/value */
+    snprintf(req, sizeof(req), "POST /api/config?k=%s&key=../evil&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 && strstr(resp, "400 Bad Request"),
-          "WebUI rejects disallowed switch name");
-    /* 5b. Verify V2.1 independent visual & emergency A5 switches are allowlisted */
-    snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=revo-ca-on&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
-    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 && strstr(resp, "200 OK") && strstr(resp, "\"revo-ca-on\":1"),
-          "WebUI allows revo-ca-on");
-    snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=fsr4-run-taa&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
-    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 && strstr(resp, "200 OK") && strstr(resp, "\"fsr4-run-taa\":1"),
-          "WebUI allows emergency fsr4-run-taa");
-    /* 5c. V2.3 cache switches & POST /api/cache-clear auth + selective cleanup */
-    snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=vkdbg&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
-    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 && strstr(resp, "200 OK") && strstr(resp, "\"vkdbg\":1"),
-          "WebUI allows vkdbg");
-    snprintf(req, sizeof(req), "POST /api/set?k=%s&sw=nocache&v=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
-    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 && strstr(resp, "200 OK") && strstr(resp, "\"nocache\":1"),
-          "WebUI allows nocache");
+          "WebUI rejects disallowed config key");
+    snprintf(req, sizeof(req), "POST /api/config?k=%s&key=sharpness&v=99 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 && strstr(resp, "400 Bad Request"),
+          "WebUI rejects out-of-range config value");
+    /* 5b. Restore defaults requires confirm=1 */
+    snprintf(req, sizeof(req), "POST /api/restore?k=%s HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 && strstr(resp, "400 Bad Request"),
+          "WebUI /api/restore rejects unconfirmed call");
+    snprintf(req, sizeof(req), "POST /api/restore?k=%s&confirm=1 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
+    CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
+              strstr(resp, "200 OK") && strstr(resp, "\"perf_overlay\":0") && strstr(resp, "\"antilag\":0"),
+          "WebUI /api/restore resets defaults on confirm=1");
+    /* 5c. Cache clear rejects 409 while game is running, succeeds when closed */
     {
         char cdir[256], cbin[384], ckeep[384];
         snprintf(cdir, sizeof(cdir), "%s/ps5-shader-cache", dir);
@@ -556,9 +565,12 @@ static void test_revo_web(void)
                   strstr(resp, "401 Unauthorized"),
               "WebUI /api/cache-clear rejects missing PIN with 401");
         snprintf(req, sizeof(req), "POST /api/cache-clear?k=%s HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
-        CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
+        CHECK(web_exchange_g(&w, req, resp, sizeof(resp), 1) > 0 &&
+                  strstr(resp, "409 Conflict"),
+              "WebUI /api/cache-clear returns 409 while game is running");
+        CHECK(web_exchange_g(&w, req, resp, sizeof(resp), 0) > 0 &&
                   strstr(resp, "200 OK") && strstr(resp, "\"cleared\":1"),
-              "WebUI /api/cache-clear deletes cached shader bin");
+              "WebUI /api/cache-clear deletes cached shader bin when exited");
         struct stat st;
         CHECK(stat(cbin, &st) != 0 && stat(ckeep, &st) == 0, "WebUI /api/cache-clear preserves unrelated file");
     }
@@ -774,30 +786,99 @@ static void test_revo_budget(void)
 
 static void test_revo_stab(void)
 {
+    /* Bilingual locale completeness */
+    CHECK(revo_locale_resolve_lang(REVO_LANG_FOLLOW, 0) == REVO_LOC_ZH &&
+              revo_locale_resolve_lang(REVO_LANG_FOLLOW, 1) == REVO_LOC_EN &&
+              revo_locale_resolve_lang(REVO_LANG_ZH_HANS, 1) == REVO_LOC_ZH &&
+              revo_locale_resolve_lang(REVO_LANG_EN, 0) == REVO_LOC_EN,
+          "locale resolution matches V3.1 spec");
+    for (int i = 0; i < REVO_CFG_NITEMS; i++)
+    {
+        CHECK(k_revo_loc_items[i].label[0] && k_revo_loc_items[i].label[1] &&
+                  k_revo_loc_items[i].help[0] && k_revo_loc_items[i].help[1] &&
+                  k_revo_loc_items[i].nvals >= 2,
+              "locale item %d has CN+EN labels/help", i);
+    }
+    for (int s = 0; s < REVO_ST_COUNT; s++)
+        CHECK(k_revo_loc_status[s][0] && k_revo_loc_status[s][1], "status phrase %d bilingual", s);
+
+    /* Hitch percentile calculation */
+    struct revo_hitch hh;
+    revo_hitch_init(&hh);
+    hh.gameplay_frames = 1000u;
+    hh.sum_us = 33500000ull;
+    hh.hist[0] = 940u; hh.hist[1] = 30u; hh.hist[2] = 25u; hh.hist[3] = 4u; hh.hist[4] = 1u;
+    hh.worst_us = 72000u;
+    struct revo_hitch_stats hs;
+    revo_hitch_compute_percentiles(&hh, &hs);
+    CHECK(hs.avg_us == 33500u && hs.p95_us == 37500u && hs.p99_us == 50000u && hs.ge50_per_mille == 5u,
+          "hitch percentiles avg/p95/p99/ge50");
+
+    /* Compact HUD memory savings check (~5.8 MiB vs ~24 MiB legacy menu) */
+    const size_t hud_cv = (size_t)MB_W * MB_H * 8u;
+    const size_t hud_total = hud_cv + 2u * ((size_t)MB_TW * MD_TILE_TEXELS * 5u) +
+                             2u * ((size_t)MS_TW * MS_TH * MD_TILE_TEXELS * 5u) + 64u;
+    CHECK(hud_total < 6500u * 1024u && (24u * 1024u * 1024u - hud_total) > 18u * 1024u * 1024u,
+          "compact HUD buffer (%zu KiB) saves > 18 MiB", hud_total >> 10);
+
+    /* Rebuilt 17-item V3.1 native tab (4K120 -> HFR hidden) */
     static revo_stab_state st = {};
     const void *vt[16] = {};
-    int picks[REVO_STAB_NROWS] = {3, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1, 3, 0};
-    revo_stab_build(st, vt, picks, nullptr);
-    CHECK(REVO_STAB_NROWS == 15 && REVO_STAB_NROWS <= REVO_STAB_TAB_ROWS, "revo_stab 15 rows <= 28");
-    CHECK(st.L.n > 20u && st.L.n < REVO_STAB_LAB_MAX, "revo_stab labels registered");
-    CHECK(revo_stab_pool_sane(0x20000ull, 80u, 10u) && !revo_stab_pool_sane(0x100ull, 80u, 10u),
-          "revo_stab pool sanity");
-    CHECK(revo_stab_page_fits(80u, 0u, REVO_STAB_NROWS, 2, 2u), "15 rows fit 80-slot pool");
-    CHECK(!revo_stab_page_fits(20u, 0u, REVO_STAB_NROWS, 2, 2u), "15 rows refused on tiny 20-slot pool");
-    /* Attribute getter round-trip */
+    struct revo_config cfg;
+    revo_cfg_defaults(&cfg);
+    struct revo_display_caps caps = {};
+    caps.has_4k60 = 1; caps.has_4k120 = 1; caps.has_1440p60 = 1; caps.has_1440p120 = 1;
+    struct revo_display_plan plan;
+    revo_display_resolve(&caps, &cfg, &plan);
+
+    revo_stab_build(st, vt, &cfg, &plan, REVO_LOC_ZH, REVO_ST_APPLIED);
+    CHECK(REVO_STAB_NROWS == 17 && revo_stab_listed_count(st) == 16, "4K120 hides prefer_hfr (16 listed)");
+    CHECK(st.L.n < REVO_STAB_LAB_MAX, "label pool fits");
+    CHECK(revo_stab_page_fits(80u, 0u, REVO_STAB_NROWS, REVO_SEC_COUNT, 2u), "17 rows fit 80-slot pool");
+    CHECK(strstr(st.desc_buf[RCFG_UPSCALING], "2240×1260 → 3840×2160") != NULL,
+          "upscaling dynamic desc shows 1260p -> 4K");
+
+    /* Exact GTA VI stab.h ABI getter check */
     const revo_stab_ids ids = {1, 2, 3, 4, 5, 6, 7, 8, 9};
     const uint32_t *pg = revo_stab_attr_get(&st.row[0].attr, 1u, ids);
-    const uint32_t *sec = revo_stab_attr_get(&st.row[0].attr, 2u, ids);
-    CHECK(pg && *pg == REVO_STAB_PAGE && sec && *sec == REVO_STAB_SEC_CORE, "attr getter exact");
-    /* Bidirectional sync: game-side change wins */
-    st.row[RS_RCAS].value = st.row[RS_RCAS].min_hash + 3u;
-    uint32_t ch = revo_stab_sync_step(st, picks);
-    CHECK(ch == (1u << RS_RCAS) && picks[RS_RCAS] == 3, "game-side change synced to picks");
-    /* Module-side change pushed to native row */
-    picks[RS_VIGNETTE] = 1;
-    ch = revo_stab_sync_step(st, picks);
-    CHECK(ch == 0u && st.row[RS_VIGNETTE].value == st.row[RS_VIGNETTE].min_hash + 1u,
-          "module-side change pushed to native UI");
+    const uint32_t *sec = revo_stab_attr_get(&st.row[0].attr, 4u, ids);
+    const uint32_t *ctl = revo_stab_attr_get(&st.row[0].attr, 5u, ids);
+    const uint32_t *stp = revo_stab_attr_get(&st.row[0].attr, 9u, ids);
+    CHECK(pg && pg[0] == REVO_STAB_PAGE && sec && sec[1] == 100u &&
+              ctl && ctl[0] == 2u && ctl[1] == REVO_STAB_SET && stp && *stp == 1u,
+          "revo_stab_attr ABI matches GTA VI stab.h byte-for-byte");
+
+    /* Strictly contiguous non-overlapping value hashes per row */
+    for (int i = 0; i < REVO_STAB_NROWS; i++)
+    {
+        if (!st.row[i].locked)
+            CHECK(st.row[i].attr.max - st.row[i].attr.min == (uint32_t)(st.row[i].count - 1),
+                  "row %d has contiguous value hashes", i);
+    }
+
+    /* Conflict display + FORCE_60HZ shows & locks prefer_hfr */
+    caps.has_4k120 = 0;
+    cfg.refresh_mode = REVO_REF_FORCE_60HZ;
+    revo_display_resolve(&caps, &cfg, &plan);
+    revo_stab_build(st, vt, &cfg, &plan, REVO_LOC_EN, REVO_ST_APPLIED);
+    CHECK(revo_stab_listed_count(st) == 17 && st.row[RCFG_PREFER_HFR].locked,
+          "conflict + FORCE_60HZ shows & locks prefer_hfr");
+
+    /* Bidirectional sync & explicit 2-step Restore Defaults confirmation */
+    st.row[RCFG_SHARPNESS].value = st.row[RCFG_SHARPNESS].first + 3u;
+    int restored = 0;
+    uint32_t ch = revo_stab_sync_cfg(st, &cfg, &restored);
+    CHECK(ch == (1u << RCFG_SHARPNESS) && cfg.sharpness == REVO_SHARP_HIGH && restored == 0,
+          "native change updates cfg");
+    cfg.vignette = 1;
+    ch = revo_stab_sync_cfg(st, &cfg, &restored);
+    CHECK(ch == 0u && st.row[RCFG_VIGNETTE].value == st.row[RCFG_VIGNETTE].first + 1u,
+          "cfg change pushed back to native UI");
+    st.row[RCFG_RESTORE_DEFAULTS].value = st.row[RCFG_RESTORE_DEFAULTS].first + 1u;
+    ch = revo_stab_sync_cfg(st, &cfg, &restored);
+    CHECK(restored == 1 && cfg.sharpness == REVO_SHARP_OFF && cfg.vignette == 0 &&
+              st.row[RCFG_RESTORE_DEFAULTS].value == st.row[RCFG_RESTORE_DEFAULTS].first,
+          "2-step Restore Defaults resets cfg and bounces row back to 0");
 }
 
 static void test_revo_cache(void)

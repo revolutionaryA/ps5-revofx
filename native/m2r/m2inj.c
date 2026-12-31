@@ -27,6 +27,9 @@
 #include "reg_shared.h"
 #include "fw_profiles.h"
 #include "proc_write.h"
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+#include "../../src/config/revo_config.h"
+#endif
 #include "../one/game_build.h" /* the game builds known; GB(address of 01.002.001) = its place in the running one */
 #ifdef M2INJ_STAGE
 #include "stage_blob.h"   /* VI-Patch step 2: the first stage's blob (one copy; the stage goes on the GOT slot) */
@@ -402,10 +405,15 @@ static int try_install(pid_t pid, uintptr_t *data_out) {
     s.fn_cfg_out = f_vocfg;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     {
-        struct stat st;
-        const int force60 = (stat("/data/viceFx/ps5-fg-revo-60hz", &st) == 0);
-        const int fixed30 = (stat("/data/viceFx/ps5-fg-revo-fixed30", &st) == 0);
-        s.want_120hz = (!force60 && !fixed30) ? 1u : 0u;
+        struct revo_config rcfg;
+        if (revo_cfg_load(REVO_CFG_PATH, &rcfg) == 1) {
+            s.want_120hz = (rcfg.refresh_mode == REVO_REF_AUTO) ? 1u : 0u;
+        } else {
+            struct stat st;
+            const int force60 = (stat("/data/viceFx/ps5-fg-revo-60hz", &st) == 0);
+            const int fixed30 = (stat("/data/viceFx/ps5-fg-revo-fixed30", &st) == 0);
+            s.want_120hz = (!force60 && !fixed30) ? 1u : 0u;
+        }
     }
 #else
     s.want_120hz = 0u;

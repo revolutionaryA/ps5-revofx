@@ -29,11 +29,22 @@
 #endif
 
 #if REVO_QUALITY_ONLY
+#include "../../src/config/revo_config.h"
 /* RevoFX base PS5 GPU memory budgets: with frame generation stripped (-254 MiB FG pool, -64 MiB display buffers),
  * default trims only 512 MiB (0x185c00000 -> 0x165c00000 = 5724 MiB, +512 MiB over ViceFX) for both 2K & 4K FSR4.
  * Pure-2K mode (/data/viceFx/ps5-fg-revo-2k-only) drops 4K FSR4 chains (~140 MiB pool instead of ~286 MiB) and trims
  * only 384 MiB (0x185c00000 -> 0x16dc00000 = 5852 MiB, +640 MiB over ViceFX) with ~117 MiB safety headroom.
  * /data/viceFx/ps5-fg-patch-gpumem-1g restores the legacy -1024 MiB cut. */
+static int g_gp_rcfg_loaded = 0;
+static int g_gp_rcfg_valid = 0;
+static struct revo_config g_gp_rcfg;
+static const struct revo_config *gp_rcfg(void) {
+    if (!g_gp_rcfg_loaded) {
+        g_gp_rcfg_loaded = 1;
+        g_gp_rcfg_valid = (revo_cfg_load(REVO_CFG_PATH, &g_gp_rcfg) == 1);
+    }
+    return g_gp_rcfg_valid ? &g_gp_rcfg : NULL;
+}
 static const uint8_t GP_MEM_ORIG_6236[8] = {0x00, 0x00, 0xc0, 0x85, 0x01, 0x00, 0x00, 0x00};
 static const uint8_t GP_MEM_HALF_5724[8] = {0x00, 0x00, 0xc0, 0x65, 0x01, 0x00, 0x00, 0x00};
 static const uint8_t GP_MEM_2K_5852[8] = {0x00, 0x00, 0xc0, 0x6d, 0x01, 0x00, 0x00, 0x00};
@@ -46,10 +57,16 @@ static int gp_use_2k_gpumem(void) {
     return gp_use_half_gpumem() && stat("/data/viceFx/ps5-fg-revo-2k-only", &st) == 0;
 }
 static int gp_revo_fixed30(void) {
+    const struct revo_config *c = gp_rcfg();
+    if (c)
+        return c->refresh_mode == REVO_REF_FIXED_30;
     struct stat st;
     return stat("/data/viceFx/ps5-fg-revo-fixed30", &st) == 0;
 }
 static int gp_revo_vig_on(void) {
+    const struct revo_config *c = gp_rcfg();
+    if (c)
+        return c->vignette != 0;
     struct stat st;
     return stat("/data/viceFx/ps5-fg-revo-vig-on", &st) == 0;
 }
@@ -669,16 +686,30 @@ int one_patch_game(int pid) {
                             GP_NOW[i].name);
                 }
             } else if (strcmp(id, "weather") == 0) {
-                if (gp_on("weather-off")) {
+                const struct revo_config *rc = gp_rcfg();
+                const int w_off = rc ? (rc->dynamic_weather == 0) : gp_on("weather-off");
+                if (w_off) {
                     if (!said)
-                        out("game patches: \"%s\" off (/data/viceFx/ps5-fg-patch-weather-off)\n", GP_NOW[i].name);
+                        out("game patches: \"%s\" off\n", GP_NOW[i].name);
                     want[i] = 0;
                 } else if (!want[i]) {
                     want[i] = 1;
                     if (!said)
-                        out("game patches: \"%s\" on by default (/data/viceFx/ps5-fg-patch-weather-off turns it off)\n",
-                            GP_NOW[i].name);
+                        out("game patches: \"%s\" on by default\n", GP_NOW[i].name);
                 }
+            } else if (strcmp(id, "noblur") == 0) {
+                const struct revo_config *rc = gp_rcfg();
+                if (rc) {
+                    want[i] = (rc->motion_blur == 0) ? 1 : 0;
+                }
+            } else if (strcmp(id, "skipintro") == 0) {
+                const struct revo_config *rc = gp_rcfg();
+                if (rc)
+                    want[i] = (rc->skip_intro != 0) ? 1 : 0;
+            } else if (strcmp(id, "fpscounter") == 0) {
+                const struct revo_config *rc = gp_rcfg();
+                if (rc)
+                    want[i] = (rc->perf_overlay == REVO_POVL_GAME_FPS) ? 1 : 0;
             }
 #else
             char off[32];

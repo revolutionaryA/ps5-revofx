@@ -86,7 +86,6 @@ PS5_PAYLOAD_SDK="$TC/ps5-payload-sdk" LLVM_BIN="$LLVM_BIN" \
   REVO_QUALITY_ONLY=1 PAYLOAD="$ONE/ps5-fg.elf" OUT="ps5-revofx.elf" bash "$AUTO/build.sh"
 
 cp "$AUTO/ps5-revofx.elf" "$DIST/ps5-revofx.elf"
-cp "$ONE/ps5-fg.elf" "$DIST/ps5-revofx-oneshot.elf"
-(cd "$DIST" && (sha256sum ps5-revofx.elf ps5-revofx-oneshot.elf 2>/dev/null || shasum -a 256 ps5-revofx.elf ps5-revofx-oneshot.elf) > SHA256SUMS.txt)
+(cd "$DIST" && (sha256sum ps5-revofx.elf 2>/dev/null || shasum -a 256 ps5-revofx.elf) > SHA256SUMS.txt)
 cat "$DIST/SHA256SUMS.txt"
 echo "=== RevoFX build complete: $DIST/ps5-revofx.elf ==="

@@ -352,18 +352,19 @@ fi
 cp "$M3/padhook.inc" /tmp/padhook.inc     # remote camera control for unattended testing (final-1160)
 cp "$M3/antilag.inc" /tmp/antilag.inc     # Anti-Lag 2 / Reflex-style pre-input pacer (/data/viceFx/ps5-fg-antilag)
 cp "$M3/native_pace.h" /tmp/native_pace.h # I6: native pacing's pure pieces (the inline loop; tests/native_pace_test.cpp)
-cp "$M3/revo_pace.h" /tmp/revo_pace.h     # RevoFX: smart 30fps gameplay / 60-120fps menu & map state machine (host-tested)
-cp "$M3/revo_antilag.h" /tmp/revo_antilag.h # RevoFX V1.1: passive zero-polling GPU completion tracking (host-tested)
-cp "$M3/revo_hitch.h" /tmp/revo_hitch.h   # RevoFX V1.1: 30fps frame-time hitch attribution ring buffer (host-tested)
-cp "$M3/revo_hdr_detect.h" /tmp/revo_hdr_detect.h # RevoFX V2.1: standalone HDR10/SDR display detector (host-tested)
-cp "$M3/revo_menu_v2.h" /tmp/revo_menu_v2.h       # RevoFX V2.1: minimal 2-page single-source-of-truth defs (host-tested)
-cp "$M3/revo_rest.h" /tmp/revo_rest.h             # RevoFX V2.2: Rest-Mode suspend warning & safe GPU drain (host-tested)
-cp "$M3/revo_stab.h" /tmp/revo_stab.h             # RevoFX V2.2: unified native REVO-FX Settings tab (host-tested)
-cp "$M3/revo_stab.inc" /tmp/revo_stab.inc         # RevoFX V2.2: native REVO-FX tab thunks & bidirectional sync
-cp "$M3/revo_cache.h" /tmp/revo_cache.h           # RevoFX V2.3: BLAKE3 disk shader cache, warm arena & dbg-dump filter
-cp "$M3/revo_vrr.h" /tmp/revo_vrr.h               # RevoFX V2.4: ps5-freesync-vrr-unlock (vrr-on.elf) handshake & VRR pacing
-cp "$M3/revo_config.h" /tmp/revo_config.h         # RevoFX V3.1: unified versioned config service (17 items)
-cp "$M3/revo_display_policy.h" /tmp/revo_display_policy.h # RevoFX V3.1: 4K/2K automatic display & FSR4 policy
+cp "$NATIVE/../src/pacing/revo_pace.h" /tmp/revo_pace.h
+cp "$NATIVE/../src/pacing/revo_antilag.h" /tmp/revo_antilag.h
+cp "$NATIVE/../src/diagnostics/revo_hitch.h" /tmp/revo_hitch.h
+cp "$NATIVE/../src/display/revo_hdr_detect.h" /tmp/revo_hdr_detect.h
+cp "$M3/revo_menu_v2.h" /tmp/revo_menu_v2.h
+cp "$NATIVE/../src/runtime/revo_rest.h" /tmp/revo_rest.h
+cp "$NATIVE/../src/config/revo_config.h" /tmp/revo_config.h
+cp "$NATIVE/../src/display/revo_display_policy.h" /tmp/revo_display_policy.h
+cp "$NATIVE/../src/ui/locale/revo_locale.h" /tmp/revo_locale.h
+cp "$NATIVE/../src/ui/native/revo_stab.h" /tmp/revo_stab.h
+cp "$M3/revo_stab.inc" /tmp/revo_stab.inc
+cp "$NATIVE/../src/graphics/revo_cache.h" /tmp/revo_cache.h
+cp "$NATIVE/../src/display/revo_vrr.h" /tmp/revo_vrr.h
 cp "$M3/fg_down.h" /tmp/fg_down.h         # option C: MOTION's size gate + pass 0's downsample math (tests/fg_down_test.cpp)
 cp "$M3/mvview.inc" /tmp/mvview.inc       # the motion-vector view (included only with G6_MVVIEW=1)
 cp "$M3/upscale_live.inc" /tmp/upscale_live.inc # the live render resolution (included by mvview.inc)

@@ -1104,6 +1104,7 @@ static void md_build_pages(const md_state &s)
     tuning[n++] = IT_FAN;
     tuning[n++] = IT_SAVE;
     tuning[n++] = IT_LOOKWORLD;
+#endif
     int patches[MD_MAX_ITEMS], np = 0;
     for (int i = 0; i < npatches && np < MD_MAX_ITEMS; i++)
     {
@@ -1151,7 +1152,6 @@ static void md_build_pages(const md_state &s)
     for (int k = 0; G6_FSR4_F4 && k < 3 && m < MD_MAX_ITEMS; k++)
         up[m++] = f4rows[k];
     md_page_set(4, up, m, s);
-#endif
 #endif
 }
 /* the row an item is on (-1: not on that page now) */

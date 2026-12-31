@@ -58,5 +58,4 @@ jobs:
           name: ps5-revofx-elf
           path: |
             dist/ps5-revofx.elf
-            dist/ps5-revofx-oneshot.elf
             dist/SHA256SUMS.txt

@@ -3019,6 +3019,12 @@ static int32_t menu_pad_hook(int32_t handle, void *data)
     antilag_on_pad_pre(handle, g_menu_open);
     const int32_t rc = ((pad_read_fn)(uintptr_t)g_menu_orig_pad)(handle, data);
     g_menu_pad_calls++;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX V3.1: interactive overlay menu & hotkeys removed; keep passive Anti-Lag only. */
+    if (rc == 0 && data && g_pad_on)
+        pad_apply((uint8_t *)data);
+    return rc;
+#else
     if (rc != 0 || !data)
         return rc;
     uint8_t *d = (uint8_t *)data;
@@ -3049,6 +3055,7 @@ static int32_t menu_pad_hook(int32_t handle, void *data)
         *(uint32_t *)d = own & ~cg_hide;
     tr_spawn_caller(); /* the Trainer's Spawn (THIET-KE-TRAINER2.md 2.7): the game's vehicle cheat, on this thread */
     return rc;
+#endif
 }
 
 /* ---- the pictures: rendered on the menu thread, blended by the present thread. Two of them, each double-buffered:
@@ -3144,6 +3151,58 @@ static_assert(MENU_MEM_BYTES == 27197504u && MENU_MEM_BYTES == WLP_MENU_MEM_BEFO
               "26 560 KiB with the lens picture card (menu_test.cpp checks the same sum)");
 #endif
 /* the canvas and all six pictures out of one block (every part a multiple of 64 bytes) */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+/* RevoFX V3.1: compact HUD-only buffers (stats bar + loading card; NO 18 MiB interactive menu). */
+#define REVO_HUD_CV_BYTES ((size_t)MB_W * MB_H * 8u)
+#define REVO_HUD_MEM_BYTES                                                                                             \
+    (REVO_HUD_CV_BYTES + 2u * STATS_COL_BYTES + 2u * STATS_ALPHA_BYTES + 2u * BANNER_COL_BYTES +                       \
+     2u * BANNER_ALPHA_BYTES + 64u)
+static_assert(REVO_HUD_CV_BYTES >= (size_t)MS_W * MS_H * 8u, "compact HUD canvas fits loading card");
+static volatile int g_revo_loading_ind = 1; /* V3.1 item #15: updated by revo_stab.inc */
+static void menu_carve(void *mem)
+{
+    uint8_t *p = (uint8_t *)(((uintptr_t)mem + 63u) & ~(uintptr_t)63u);
+    g_mpic.cv = nullptr;
+    g_mpic.col[0] = g_mpic.col[1] = nullptr;
+    g_mpic.alpha[0] = g_mpic.alpha[1] = nullptr;
+    g_spic.cv = g_bpic.cv = (uint16_t *)p, p += REVO_HUD_CV_BYTES;
+    g_spic.col[0] = (uint32_t *)p, p += STATS_COL_BYTES;
+    g_spic.col[1] = (uint32_t *)p, p += STATS_COL_BYTES;
+    g_spic.alpha[0] = p, p += STATS_ALPHA_BYTES;
+    g_spic.alpha[1] = p, p += STATS_ALPHA_BYTES;
+    g_bpic.col[0] = (uint32_t *)p, p += BANNER_COL_BYTES;
+    g_bpic.col[1] = (uint32_t *)p, p += BANNER_COL_BYTES;
+    g_bpic.alpha[0] = p, p += BANNER_ALPHA_BYTES;
+    g_bpic.alpha[1] = p;
+    __atomic_store_n(&g_mmem_ready, true, __ATOMIC_RELEASE);
+}
+static void menu_alloc_vma(VmaAllocator allocator)
+{
+    VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = REVO_HUD_MEM_BYTES;
+    bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    VmaAllocationCreateInfo aci = {};
+    aci.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
+    aci.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation alloc = VK_NULL_HANDLE;
+    VmaAllocationInfo info = {};
+    const VkResult r = allocator ? vmaCreateBuffer(allocator, &bci, &aci, &buffer, &alloc, &info) : VK_ERROR_UNKNOWN;
+    if (r == VK_SUCCESS && info.pMappedData)
+        menu_carve(info.pMappedData);
+    flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
+         "hud: %llu KiB compact buffer from pool -> %d (saved ~18 MiB vs legacy menu)\n",
+         (unsigned long long)(REVO_HUD_MEM_BYTES >> 10), (int)r);
+}
+static bool menu_alloc(void)
+{
+    void *mem = aligned_alloc(64, REVO_HUD_MEM_BYTES);
+    if (!mem)
+        return false;
+    menu_carve(mem);
+    return true;
+}
+#else
 static void menu_carve(void *mem)
 {
     uint8_t *p = (uint8_t *)(((uintptr_t)mem + 63u) & ~(uintptr_t)63u);
@@ -3200,6 +3259,7 @@ static bool menu_alloc(void)
     menu_carve(mem);
     return true;
 }
+#endif
 
 /* ---- the stats overlay's sensors: the functions the loader resolved in the game's libkernel (alloc_shared), used
  * the way PrefBar (X1NONs/PrefBar, GPL-3.0) uses them. CPU use = 100 % minus the share of each core's idle thread
@@ -3773,7 +3833,9 @@ static void *menu_thread(void *arg)
         /* the status banner: explicit note takes priority; otherwise RevoFX animated loading card while active */
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
         const bool exp_note = menu_note_explicit_on();
-        const bool load_card = !exp_note && !open && __atomic_load_n(&g_revo_load_show, __ATOMIC_ACQUIRE);
+        const bool load_card = !exp_note && !open &&
+                               (__atomic_load_n(&g_revo_loading_ind, __ATOMIC_ACQUIRE) != 0) &&
+                               __atomic_load_n(&g_revo_load_show, __ATOMIC_ACQUIRE);
         if (load_card && (__atomic_load_n(&g_bpic.front, __ATOMIC_SEQ_CST) < 0 ||
                           (int)hdr != b_drawn_hdr || TSC_NS(revo_load_last_draw, now) >= 80000000ull))
         {
