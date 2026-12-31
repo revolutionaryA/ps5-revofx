@@ -46,7 +46,7 @@
 #include "../../m3b3/revo_vrr.h"
 #include "../../m3b3/revo_config.h"
 #include "../../m3b3/revo_display_policy.h"
-#include "../../src/ui/locale/revo_locale.h"
+#include "../../../src/ui/locale/revo_locale.h"
 #include "../../m3b3/revo_stab.h"
 #include "../../m3b3/menu_draw.h"
 
