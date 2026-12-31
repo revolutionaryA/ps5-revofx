@@ -1,5 +1,8 @@
 # RevoFX `v0.1-dev` — GTA VI Native 30 fps FSR4 Edition (PS5 / PS5 Slim)
 
+[V3.1 开发计划、设置清单和真机验收标准](docs/ROADMAP.md)
+
+
 [![Build RevoFX PS5 ELF](https://github.com/revolutionaryA/ps5-revofx/actions/workflows/build-revofx.yml/badge.svg)](https://github.com/revolutionaryA/ps5-revofx/actions/workflows/build-revofx.yml)
 [![Host Checks](https://github.com/revolutionaryA/ps5-revofx/actions/workflows/host-checks.yml/badge.svg)](https://github.com/revolutionaryA/ps5-revofx/actions/workflows/host-checks.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-965aff?style=flat-square)](LICENSE)

@@ -1042,7 +1042,8 @@ static void md_build_pages(const md_state &s)
     md_page_set(1, vis_ids, nvis, s);
     g_md_rcount[2] = 0;
     g_md_rcount[4] = 0;
-#elif G6_FSR4_F4
+#else
+#if G6_FSR4_F4
     /* F4i: an FSR4 build's Frame gen row (MOTION beside FSR4, next launch); F4s step 4: the Generator row under it -
      * MOTION / FSR3, live */
     /* F5g: the Multiplier row under Frame gen - ten rows (MD_MAX_ITEMS) */
@@ -1103,6 +1104,7 @@ static void md_build_pages(const md_state &s)
     tuning[n++] = IT_FAN;
     tuning[n++] = IT_SAVE;
     tuning[n++] = IT_LOOKWORLD;
+#endif
     int patches[MD_MAX_ITEMS], np = 0;
     for (int i = 0; i < npatches && np < MD_MAX_ITEMS; i++)
     {
