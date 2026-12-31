@@ -1042,7 +1042,8 @@ static void md_build_pages(const md_state &s)
     md_page_set(1, vis_ids, nvis, s);
     g_md_rcount[2] = 0;
     g_md_rcount[4] = 0;
-#elif G6_FSR4_F4
+#else
+#if G6_FSR4_F4
     /* F4i: an FSR4 build's Frame gen row (MOTION beside FSR4, next launch); F4s step 4: the Generator row under it -
      * MOTION / FSR3, live */
     /* F5g: the Multiplier row under Frame gen - ten rows (MD_MAX_ITEMS) */
@@ -1150,6 +1151,7 @@ static void md_build_pages(const md_state &s)
     for (int k = 0; G6_FSR4_F4 && k < 3 && m < MD_MAX_ITEMS; k++)
         up[m++] = f4rows[k];
     md_page_set(4, up, m, s);
+#endif
 #endif
 }
 /* the row an item is on (-1: not on that page now) */

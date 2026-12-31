@@ -44,6 +44,8 @@
 #include "../../m3b3/revo_menu_v2.h"
 #include "../../m3b3/revo_rest.h"
 #include "../../m3b3/revo_vrr.h"
+#include "../../m3b3/revo_config.h"
+#include "../../m3b3/revo_display_policy.h"
 #include "../../m3b3/revo_stab.h"
 #include "../../m3b3/menu_draw.h"
 
@@ -936,6 +938,139 @@ static void test_revo_vrr(void)
     CHECK(stat(p, &sb) != 0, "measure_leave removes measuring");
 }
 
+static void test_revo_config(void)
+{
+    struct revo_config c;
+    revo_cfg_defaults(&c);
+    CHECK(c.schema_version == REVO_CFG_SCHEMA_VERSION && c.revision == 1u, "cfg defaults header");
+    CHECK(c.upscaling == REVO_UPS_AUTO && c.texture_detail == 1 && c.sharpness == REVO_SHARP_OFF &&
+              c.prefer_hfr == 0 && c.refresh_mode == REVO_REF_AUTO && c.antilag == 0 && c.fov_idx == 3 &&
+              c.vignette == 0 && c.chromatic_aberration == 0 && c.film_grain == 0 && c.motion_blur == 1 &&
+              c.dynamic_weather == 1 && c.skip_intro == 0 && c.perf_overlay == REVO_POVL_OFF &&
+              c.loading_indicator == 1 && c.language == REVO_LANG_FOLLOW,
+          "cfg defaults match V3.1 spec");
+    CHECK(REVO_POVL_OFF == 0 && REVO_POVL_TOP == 1 && REVO_POVL_BOTTOM == 2 && REVO_POVL_GAME_FPS == 3,
+          "perf_overlay single enum distinct values");
+
+    /* Atomic save & load round-trip */
+    char tmpl[] = "/tmp/revofx-cfg-XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    CHECK(dir != NULL, "mkdtemp for cfg test");
+    if (!dir)
+        return;
+    char path[320], tmp_path[340];
+    snprintf(path, sizeof(path), "%s/revofx.cfg", dir);
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
+
+    struct revo_config missing;
+    CHECK(revo_cfg_load(path, &missing) == 0 && missing.upscaling == REVO_UPS_AUTO, "missing cfg defaults");
+    CHECK(revo_cfg_set_by_key(&c, "upscaling", REVO_UPS_FSR4_SOLIZ) == 1 && c.revision == 2u, "set upscaling bumps rev");
+    CHECK(revo_cfg_set_by_key(&c, "upscaling", REVO_UPS_FSR4_SOLIZ) == 0 && c.revision == 2u, "noop set keeps rev");
+    CHECK(revo_cfg_set_by_key(&c, "perf_overlay", REVO_POVL_BOTTOM) == 1 && c.revision == 3u, "set bottom overlay");
+    CHECK(revo_cfg_set_by_key(&c, "bad_key", 1) == -1 && revo_cfg_set_by_key(&c, "sharpness", 99) == -1,
+          "reject unknown key and out-of-range value");
+    CHECK(revo_cfg_save_atomic(path, &c) == 0, "atomic save succeeds");
+    struct stat st;
+    CHECK(stat(tmp_path, &st) != 0, "atomic save leaves no .tmp file");
+
+    struct revo_config loaded;
+    CHECK(revo_cfg_load(path, &loaded) == 1 && loaded.revision == 3u &&
+              loaded.upscaling == REVO_UPS_FSR4_SOLIZ && loaded.perf_overlay == REVO_POVL_BOTTOM,
+          "loaded cfg matches saved state");
+
+    /* Stale config never overwrites newer revision */
+    struct revo_config newer = loaded;
+    CHECK(revo_cfg_set_item(&newer, RCFG_SHARPNESS, REVO_SHARP_LOW) == 1 && newer.revision == 4u, "bump newer rev");
+    CHECK(revo_cfg_merge_newer(&newer, &loaded) == 0 && newer.sharpness == REVO_SHARP_LOW && newer.revision == 4u,
+          "merge ignores older revision");
+    CHECK(revo_cfg_merge_newer(&loaded, &newer) == 1 && loaded.sharpness == REVO_SHARP_LOW && loaded.revision == 4u,
+          "merge adopts newer revision");
+
+    /* Corrupt / wrong schema fallback + clamp */
+    struct revo_config bad;
+    CHECK(revo_cfg_parse("schema_version=99\nupscaling=2\n", &bad) == -1 && bad.upscaling == REVO_UPS_AUTO,
+          "unsupported future schema falls back to defaults");
+    CHECK(revo_cfg_parse("schema_version=3\nrevision=7\nfov=99\nsharpness=-5\nunknown=1\r\n", &bad) == 0 &&
+              bad.revision == 7u && bad.fov_idx == 7 && bad.sharpness == 0,
+          "valid schema clamps out-of-range values and handles CRLF");
+
+    /* Restore defaults preserves & increments revision */
+    revo_cfg_reset_defaults(&newer);
+    CHECK(newer.revision == 5u && newer.upscaling == REVO_UPS_AUTO && newer.sharpness == REVO_SHARP_OFF &&
+              newer.motion_blur == 1 && newer.dynamic_weather == 1,
+          "reset_defaults restores defaults and bumps revision");
+
+    /* 500 ms Upscaling debounce */
+    struct revo_cfg_upscale_debounce deb;
+    revo_cfg_deb_init(&deb, REVO_UPS_AUTO);
+    int out = -1;
+    revo_cfg_deb_request(&deb, REVO_UPS_FSR4_SOLIZ, 1000u);
+    CHECK(revo_cfg_deb_poll(&deb, 1300u, &out) == 0, "debounce holds at 300ms");
+    revo_cfg_deb_request(&deb, REVO_UPS_GAME_TAA, 1400u);
+    CHECK(revo_cfg_deb_poll(&deb, 1700u, &out) == 0, "debounce restarts on rapid change");
+    CHECK(revo_cfg_deb_poll(&deb, 1900u, &out) == 1 && out == REVO_UPS_GAME_TAA,
+          "debounce commits final pick after 500ms");
+}
+
+static void test_revo_display_policy(void)
+{
+    struct revo_config cfg;
+    struct revo_display_caps caps;
+    struct revo_display_plan plan;
+
+    /* 1. 4K120 display -> 2240x1260 -> 3840x2160, 120Hz, FSR4 FULL, HFR toggle hidden */
+    revo_cfg_defaults(&cfg);
+    memset(&caps, 0, sizeof(caps));
+    caps.has_4k60 = 1; caps.has_4k120 = 1; caps.has_1440p60 = 1; caps.has_1440p120 = 1;
+    caps.vrr_active = 1; caps.lfc_active = 1;
+    revo_display_resolve(&caps, &cfg, &plan);
+    CHECK(plan.render_w == 2240u && plan.render_h == 1260u && plan.output_w == 3840u && plan.output_h == 2160u &&
+              plan.target_hz == 120u && plan.use_4k_profile == 1 && plan.want_boot_120hz == 1 &&
+              plan.prefer_hfr_visible == 0 && plan.effective_upscaling == REVO_UPS_FSR4_FULL &&
+              plan.is_native_aa == 0 && plan.sharpness_available == 1 && plan.lfc_cooperate == 1,
+          "4K120 auto plan");
+
+    /* 2. 4K60 + 1440p120 conflict: default OFF -> 4K60, HFR toggle visible */
+    memset(&caps, 0, sizeof(caps));
+    caps.has_4k60 = 1; caps.has_1440p60 = 1; caps.has_1440p120 = 1;
+    revo_display_resolve(&caps, &cfg, &plan);
+    CHECK(plan.prefer_hfr_visible == 1 && plan.prefer_hfr_enabled == 1 &&
+              plan.output_w == 3840u && plan.target_hz == 60u && plan.use_4k_profile == 1 &&
+              plan.want_boot_120hz == 0,
+          "conflict default prefers 4K60");
+
+    /* 3. Conflict + prefer_hfr=ON + AUTO -> 1440p120 Native AA, 2K compact VRAM */
+    cfg.prefer_hfr = 1;
+    revo_display_resolve(&caps, &cfg, &plan);
+    CHECK(plan.render_w == 2560u && plan.render_h == 1440u && plan.output_w == 2560u && plan.output_h == 1440u &&
+              plan.target_hz == 120u && plan.use_4k_profile == 0 && plan.want_boot_120hz == 1 &&
+              plan.is_native_aa == 1,
+          "conflict prefer_hfr selects 1440p120 Native AA");
+
+    /* 4. Conflict + FORCE_60HZ disables prefer_hfr and keeps 4K60 */
+    cfg.refresh_mode = REVO_REF_FORCE_60HZ;
+    revo_display_resolve(&caps, &cfg, &plan);
+    CHECK(plan.prefer_hfr_enabled == 0 && plan.output_w == 3840u && plan.target_hz == 60u && plan.want_boot_120hz == 0,
+          "FORCE_60HZ disables prefer_hfr");
+
+    /* 5. Pure 2K 120Hz display -> Native AA 1440p120, HFR toggle hidden */
+    revo_cfg_defaults(&cfg);
+    memset(&caps, 0, sizeof(caps));
+    caps.has_1440p60 = 1; caps.has_1440p120 = 1; caps.vrr_active = 1; caps.lfc_active = 1; caps.lfc_user_off = 1;
+    revo_display_resolve(&caps, &cfg, &plan);
+    CHECK(plan.prefer_hfr_visible == 0 && plan.render_w == 2560u && plan.output_w == 2560u &&
+              plan.target_hz == 120u && plan.is_native_aa == 1 && plan.use_4k_profile == 0 && plan.lfc_cooperate == 0,
+          "pure 2K120 respects lfc_user_off");
+
+    /* 6. GAME_TAA and OFF disable sharpness availability */
+    cfg.upscaling = REVO_UPS_GAME_TAA;
+    revo_display_resolve(&caps, &cfg, &plan);
+    CHECK(plan.sharpness_available == 0 && plan.texture_detail_available == 1, "GAME_TAA disables sharpness");
+    cfg.upscaling = REVO_UPS_OFF;
+    revo_display_resolve(&caps, &cfg, &plan);
+    CHECK(plan.sharpness_available == 0 && plan.texture_detail_available == 0, "OFF disables sharpness and LOD");
+}
+
 int main(void)
 {
     test_revo_tables();
@@ -947,6 +1082,8 @@ int main(void)
     test_revo_guard();
     test_revo_cache();
     test_revo_vrr();
+    test_revo_config();
+    test_revo_display_policy();
     test_revo_web();
     test_revo_load_ui();
     test_revo_v2_helpers();
