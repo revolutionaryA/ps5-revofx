@@ -28,6 +28,9 @@
  * module's own direct-memory heap gets no chunks late in the game (2026-11-30: 79 tries, 0 chunks); direct memory at the
  * first opening is only the fallback. */
 #include "menu_draw.h"
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+#include "revo_locale.h"
+#endif
 #if WF_HAVE_LENSPIC
 #include "wlp_menu.h" /* #37: the lens picture card (PRIVATE pack; setup.sh stages it, never in a public cut) */
 #endif
@@ -582,6 +585,7 @@ static volatile uint64_t g_note_t0 = 0, g_note_ns = 0; /* shown from t0 (tsc) fo
 static volatile uint32_t g_note_seq = 0;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
 static volatile bool g_revo_load_show = false;
+static volatile int g_revo_loading_ind = 1; /* V3.1 item #15: updated by revo_stab.inc */
 static bool menu_note_explicit_on(void)
 {
     const uint64_t t0 = __atomic_load_n(&g_note_t0, __ATOMIC_ACQUIRE);
@@ -3160,7 +3164,6 @@ static_assert(MENU_MEM_BYTES == 27197504u && MENU_MEM_BYTES == WLP_MENU_MEM_BEFO
     (REVO_HUD_CV_BYTES + 2u * STATS_COL_BYTES + 2u * STATS_ALPHA_BYTES + 2u * BANNER_COL_BYTES +                       \
      2u * BANNER_ALPHA_BYTES + 64u)
 static_assert(REVO_HUD_CV_BYTES >= (size_t)MS_W * MS_H * 8u, "compact HUD canvas fits loading card");
-static volatile int g_revo_loading_ind = 1; /* V3.1 item #15: updated by revo_stab.inc */
 static void menu_carve(void *mem)
 {
     uint8_t *p = (uint8_t *)(((uintptr_t)mem + 63u) & ~(uintptr_t)63u);
@@ -4146,7 +4149,7 @@ static void menu_install(void)
          "menu: RevoFX V3.2 HUD/Anti-Lag ready (scePadReadState %#llx, menu thread %d; native PAUSE->REVO-FX tab)\n",
          (unsigned long long)g_menu_orig_pad, g_mthread_rc);
     return;
-#endif
+#else
     /* RevoFX V2.1: skip wf_load / tr_load / tc_load; keep lk_load (live Vignette/CA/Grain). */
 #if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     tc_load();    /* the lighting switch (tclight.inc): its table against the game's var table, the row from its
@@ -4257,6 +4260,7 @@ static void menu_install(void)
          : g_menu_hook_rc == 1 ? "NOT hooked: the pad slot is not a library address"
                                : "NOT hooked: the .got page could not be lifted",
          (unsigned long long)g_menu_orig_pad, g_mthread_rc, MK_HOWTO[mk_valid(g_ival[IT_MENUKEY])]);
+#endif
 }
 
 /* the worker (poll_live_switches, twice a second): write changed values to the switches; log opening / closing */

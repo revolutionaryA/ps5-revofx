@@ -1480,7 +1480,7 @@ static void poll_live_switches(void)
         g_last_flip_tsc = 0;
         if (__atomic_exchange_n(&g_revo_hitch_lock, 1u, __ATOMIC_ACQUIRE) == 0u)
         {
-            g_revo_hitch.prev_tsc = 0u;
+            g_revo_hitch.last_tsc = 0u;
             __atomic_store_n(&g_revo_hitch_lock, 0u, __ATOMIC_RELEASE);
         }
     }
@@ -1494,11 +1494,9 @@ static void poll_live_switches(void)
     (void)want;
     (void)st;
     return;
-#endif
-#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
+#else
     menu_poll(); /* the menu's changed values -> the switches read below (they apply at once) */
     stab_poll(); /* the settings tab (stab.inc): the game's rows <-> the WindyFilm picks, its logs */
-#endif
     uint32_t want = g_gens_auto;
     {
         const bool od = !sw_on("/data/viceFx/ps5-fg-off-copy");
@@ -1872,6 +1870,7 @@ static void poll_live_switches(void)
     f4_poll();
     f4k_poll();
     f4v_poll();
+#endif
 #endif
 }
 
