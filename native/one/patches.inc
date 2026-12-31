@@ -268,7 +268,7 @@ static int gp_alt_in_place(const struct gp_line *ln, const uint8_t *cur) {
 static int gp_name_cmp(const void *a, const void *b) {
     return strcmp((const char *)a, (const char *)b);
 }
-static void gp_list_presets(void) {
+__attribute__((unused)) static void gp_list_presets(void) {
     char names[24][48];
     int n = 0;
     DIR *d = opendir(GP_PRESET_DIR);
@@ -424,7 +424,7 @@ static int gp_apply_res_site(pid_t pid, uintptr_t base, uint32_t was, const uint
 #define GP_RES_UPSCALE_FLAG "/data/viceFx/ps5-fg-launch-upscale"
 #define GP_POST_1440_BITS 0x3f2aaaabu /* 2/3: what the game itself stores into +0x94 */
 static const uint8_t GP_TAA2U_UP_TAIL[8] = {0x48, 0x89, 0x87, 0x90, 0x00, 0x00, 0x00, 0xc3};
-static int gp_res_upscale_want(void) {
+__attribute__((unused)) static int gp_res_upscale_want(void) {
     struct stat st;
     return stat(GP_RES_UPSCALE_FLAG, &st) == 0;
 }

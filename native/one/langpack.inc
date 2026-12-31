@@ -71,7 +71,7 @@ static int lp_put(const char *dir, const char *name, const unsigned char *data, 
     }
     return 1;
 }
-static void langpack_write(void) {
+__attribute__((unused)) static void langpack_write(void) {
     const size_t n = (size_t)(g_lang_zh_end - g_lang_zh);
     const int r = lp_put(LP_DIR, "zh-Hans.bin", g_lang_zh, n);
     if (r > 0)

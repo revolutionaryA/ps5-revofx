@@ -769,7 +769,7 @@ static int up_cmp(const void *a, const void *b) {
     return strcmp((const char *)a, (const char *)b);
 }
 /* the files, read once a launch: the PS Patch System's, then ours in name order */
-static void up_load(void) {
+__attribute__((unused)) static void up_load(void) {
     for (int f = 0; f < up_nfiles; f++)
         free(up_files[f].buf);
     up_nfiles = up_n = up_want = 0;

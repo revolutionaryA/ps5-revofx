@@ -776,7 +776,7 @@ static void st_on_line(char *dst, size_t cap) {
 /* The game was just launched (one_patch_game, before any switch is read for it). The payload may have been waiting
  * for this launch since long before - the auto-launcher arms it as soon as the last game closes - so a file edited in
  * between is applied here, not one launch late. Quiet when nothing was edited. */
-static void st_at_game_launch(void) {
+__attribute__((unused)) static void st_at_game_launch(void) {
     if (st_apply_edit("at the game launch"))
         st_write(0);
 }
