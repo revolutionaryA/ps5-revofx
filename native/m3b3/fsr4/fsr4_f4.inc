@@ -1996,9 +1996,15 @@ static void f4_apply_before(uint64_t b)
  * cut: the game's own history reset, a field-of-view jump or a resize */
 static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
 {
+    /* V3.2 anti-ghosting: track whether previous frame actually ran FSR4 (vs Rest Mode pause / Game TAA / OFF / OOM). */
+    static bool s_f4_prev_bypassed = true;
+    static int s_f4_prev_var = -1;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     if (__atomic_load_n(&g_revo_rest_paused, __ATOMIC_ACQUIRE))
+    {
+        s_f4_prev_bypassed = true;
         return; /* RevoFX V2.2: GPU draining for Rest Mode */
+    }
 #endif
     if (b != MV_OBJ_FALLBACK || !mv_plausible(b) || !inputs_ok)
         return;
@@ -2047,9 +2053,6 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
         var = __atomic_load_n(&g_f4_taa_live, __ATOMIC_SEQ_CST);
         taa = var >= 0;
     }
-    /* V3.2 anti-ghosting: track whether previous frame actually ran FSR4 (vs Game TAA / OFF / Pause / OOM fallback). */
-    static bool s_f4_prev_bypassed = true;
-    static int s_f4_prev_var = -1;
     if (var < 0 || __atomic_load_n(&g_f4_layout, __ATOMIC_ACQUIRE) < 0)
     {
         s_f4_prev_bypassed = true;
@@ -2059,6 +2062,7 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
     {
         /* f4_apply_before did not see the render thread's command buffer (FSR4 came on between the two, or the
          * context is not readable): no block is taken, nothing is judged */
+        s_f4_prev_bypassed = true;
         g_f4c.nocb++;
         return;
     }
@@ -6764,12 +6768,15 @@ static void f4_defer(VkDevice device, VmaAllocator allocator, uint32_t qf)
     g_f4.qf = qf;
     g_f4.var = -1;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    struct revo_display_plan rdp;
+    revo_display_boot_plan(REVO_CFG_PATH, REVO_DCAPS_PATH, NULL, NULL, &rdp);
+    const int init_fam = (__atomic_load_n(&g_revo_safe_mode, __ATOMIC_ACQUIRE) != 0)
+                             ? 0
+                             : (rdp.effective_upscaling == REVO_UPS_FSR4_SOLIZ ? 0 : 1);
     __atomic_store_n(&g_revo_load_phase, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_revo_load_step, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_revo_load_total, 16, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_revo_load_fam,
-                     __atomic_load_n(&g_revo_live_upscaling, __ATOMIC_ACQUIRE) == REVO_UPS_FSR4_SOLIZ ? 0 : 1,
-                     __ATOMIC_RELAXED);
+    __atomic_store_n(&g_revo_load_fam, init_fam, __ATOMIC_RELAXED);
 #endif
     {
         const int fd = open(F4_LOG, O_WRONLY | O_CREAT | O_TRUNC, 0777); /* a new log each session */
@@ -6791,8 +6798,6 @@ static void f4_defer(VkDevice device, VmaAllocator allocator, uint32_t qf)
     else
         F4L("F4i: Frame gen OFF at launch (the menu's Frame gen row, then restart the game): real frames only\n");
 #elif defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    struct revo_display_plan rdp;
-    revo_display_boot_plan(REVO_CFG_PATH, REVO_DCAPS_PATH, NULL, NULL, &rdp);
     const bool revo_2k_only = (rdp.use_4k_profile == 0) || (__atomic_load_n(&g_revo_safe_mode, __ATOMIC_ACQUIRE) != 0);
     if (revo_2k_only)
     {
@@ -8729,6 +8734,14 @@ static void *f4_status_thread(void *)
         if (gn != 0u && dmr != 0u && s > 0.0)
             snprintf(meas, sizeof(meas), " real=%u total=%u", (unsigned)((double)dmr * 100.0 / s + 0.5),
                      (unsigned)((double)(dmr + dmg) * 100.0 / s + 0.5));
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        {
+            const uint32_t fps10 = (dmr > 0u && s > 0.0)
+                                       ? (uint32_t)((double)dmr * 10.0 / s + 0.5)
+                                       : (uint32_t)(fps * 10.0 + 0.5);
+            __atomic_store_n(&g_revo_live_fps_x10, fps10, __ATOMIC_RELEASE);
+        }
+#endif
         /* F4s step 4: the generator of the frames shown (fsr4_f4s.inc f4s_block_gen) */
 #if G6_FSR4_FG
         const int engv = __atomic_load_n(&g_f4s_eng, __ATOMIC_ACQUIRE);

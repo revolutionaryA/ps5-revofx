@@ -506,7 +506,7 @@ static void test_revo_web(void)
 
     /* 1. GET / serves V3.1 HTML without PIN, containing all 17 items, help, locking & restoreDef */
     CHECK(web_exchange(&w, "GET / HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp)) > 0 &&
-              strstr(resp, "200 OK") && strstr(resp, "RevoFX V3.1") &&
+              strstr(resp, "200 OK") && strstr(resp, "RevoFX V3.2") &&
               strstr(resp, "/api/config") && strstr(resp, "/api/restore") &&
               strstr(resp, "/api/cache-clear") && strstr(resp, "/api/vrr") &&
               strstr(resp, "restoreDef") && strstr(resp, "prefer_hfr_visible") &&
@@ -1358,7 +1358,7 @@ static void test_v32_round2(void)
     snprintf(cdir, sizeof(cdir), "%s/cache", dir);
     (void)mkdir(cdir, 0777);
     const char *sbin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.bin";
-    char sfp[384];
+    char sfp[512];
     snprintf(sfp, sizeof(sfp), "%s/%s", cdir, sbin);
     FILE *sf = fopen(sfp, "wb");
     if (sf) { fputs("stale", sf); fclose(sf); }
@@ -1372,11 +1372,10 @@ static void test_v32_round2(void)
           "matching manifest preserves warm shader binary");
     uint32_t rem = 0u;
     (void)revo_cache_clear_dir(cdir, &rem);
-    char mf[384];
+    char mf[512];
     snprintf(mf, sizeof(mf), "%s/%s", cdir, REVO_CACHE_MANIFEST_NAME);
     (void)unlink(mf);
     (void)rmdir(cdir);
-    (void)rmdir(dir);
 
     /* 8. Extended status JSON & WebUI HTML buffer ceiling */
     struct revo_cfg_status_snapshot sn = {};
@@ -1391,6 +1390,42 @@ static void test_v32_round2(void)
               strstr(js, "\"cache_state\":2"),
           "extended status JSON emits real V3.2 telemetry fields");
     CHECK(sizeof(k_revo_web_html) < 14000u, "WebUI HTML (%zu B) fits client body buffer", sizeof(k_revo_web_html));
+
+    /* 9. Audit regression: split Safe Start helpers never false-trigger on retry/idle reboot */
+    char mp2[320], sp2[320], stp[320];
+    snprintf(mp2, sizeof(mp2), "%s/audit-boot-active", dir);
+    snprintf(sp2, sizeof(sp2), "%s/audit-safe-mode", dir);
+    snprintf(stp, sizeof(stp), "%s/audit-status.json", dir);
+    revo_safe_boot_clear(mp2, sp2);
+    CHECK(revo_safe_boot_check_prev(mp2, sp2) == 0 && revo_guard_exists(mp2) == 0 && revo_guard_exists(sp2) == 0,
+          "check_prev creates NO marker while waiting for payload/game");
+    CHECK(revo_safe_boot_check_prev(mp2, sp2) == 0 && revo_guard_exists(mp2) == 0,
+          "repeated retry check_prev stays normal mode");
+    CHECK(revo_safe_boot_mark_started(mp2, 0) == 0 && revo_guard_exists(mp2) == 1,
+          "mark_started creates marker only once game starts");
+    CHECK(revo_safe_boot_check_prev(mp2, sp2) == 1 && revo_guard_exists(mp2) == 0 && revo_guard_exists(sp2) == 1,
+          "crash after mark_started triggers Safe Mode next launch");
+    CHECK(revo_safe_boot_mark_started(mp2, 1) == 0 && revo_guard_exists(mp2) == 0,
+          "mark_started in Safe Mode does NOT re-arm boot marker");
+    revo_safe_boot_clear(mp2, sp2);
+
+    /* 10. Non-fsync atomic status JSON round-trip */
+    CHECK(revo_status_save_atomic(stp, &sn) == 0, "status save nosync succeeds");
+    {
+        FILE *f = fopen(stp, "rb");
+        char rb[1024] = {};
+        const size_t nr = f ? fread(rb, 1u, sizeof(rb) - 1u, f) : 0u;
+        if (f) fclose(f);
+        CHECK(nr > 0u && strstr(rb, "\"vrr_hw\":2") && strstr(rb, "\"watersun\":2"),
+              "status save nosync round-trip intact");
+    }
+    (void)unlink(stp);
+
+    /* 11. VRR detector reset clears state after Rest Mode wake */
+    revo_vrr_meas_reset(&vm);
+    CHECK(vm.total == 0u && vm.prev_tsc == 0u && vm.state == REVO_VRR_HW_UNKNOWN,
+          "vrr_meas_reset clears anchor and history after Rest Mode resume");
+    (void)rmdir(dir);
 }
 
 int main(void)

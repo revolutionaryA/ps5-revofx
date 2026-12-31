@@ -589,7 +589,12 @@ static bool menu_note_explicit_on(void)
 }
 static bool menu_note_on(void)
 {
-    return __atomic_load_n(&g_revo_load_show, __ATOMIC_ACQUIRE) || menu_note_explicit_on();
+    if (menu_note_explicit_on())
+        return true;
+    if (!__atomic_load_n(&g_revo_load_show, __ATOMIC_ACQUIRE))
+        return false;
+    const int lph = __atomic_load_n(&g_revo_load_phase, __ATOMIC_ACQUIRE);
+    return (__atomic_load_n(&g_revo_loading_ind, __ATOMIC_ACQUIRE) != 0) || (lph == 3);
 }
 #else
 static bool menu_note_on(void)
@@ -2008,9 +2013,15 @@ static menu_gpx g_gpx = {};
 static void menu_read_values(void)
 {
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    /* V3.1: single source of truth is revofx.cfg (loaded by revo_stab_start). Zero legacy switch scanning. */
+    /* V3.2: single source of truth is revofx.cfg (loaded by revo_stab_start). Zero legacy switch scanning. */
     struct revo_config dc;
     revo_cfg_defaults(&dc);
+    (void)revo_cfg_load(REVO_CFG_PATH, &dc);
+    const int safe_now = __atomic_load_n(&g_revo_safe_mode, __ATOMIC_ACQUIRE);
+    const int eff_ups = safe_now ? REVO_UPS_GAME_TAA
+                                 : (__atomic_load_n(&g_revo_live_loaded, __ATOMIC_ACQUIRE)
+                                        ? __atomic_load_n(&g_revo_live_upscaling, __ATOMIC_ACQUIRE)
+                                        : ((dc.upscaling == REVO_UPS_AUTO) ? REVO_UPS_FSR4_FULL : dc.upscaling));
     g_ival[IT_MODE] = MODE_OFF;
     g_ival[IT_GEN] = GEN_MOTION;
     g_ival[IT_RCAS] = __atomic_load_n(&g_revo_live_loaded, __ATOMIC_ACQUIRE)
@@ -2027,7 +2038,7 @@ static void menu_read_values(void)
                              ? __atomic_load_n(&g_revo_live_antilag, __ATOMIC_ACQUIRE)
                              : dc.antilag;
     g_ival[IT_MENUKEY] = 0;
-    g_ival[IT_LANG] = 0;
+    g_ival[IT_LANG] = revo_locale_resolve_lang(dc.language, 0);
     g_ival[IT_FAN] = 0;
     g_ival[IT_FGMULT] = 0;
     g_ival[IT_ULKEEP] = 1;
@@ -2053,7 +2064,10 @@ static void menu_read_values(void)
     g_ival[IT_F4LUP] = 0;
     g_ival[IT_F4FG] = 0;
     g_ival[IT_AUTO] = 0;
-    g_ival[IT_UPSCALER] = UPS_FSR4FULL;
+    g_ival[IT_UPSCALER] = (eff_ups == REVO_UPS_FSR4_FULL)    ? UPS_FSR4FULL
+                          : (eff_ups == REVO_UPS_FSR4_SOLIZ) ? UPS_FSR4
+                          : (eff_ups == REVO_UPS_GAME_TAA)   ? UPS_TAA
+                                                             : UPS_OFF;
     g_ival[IT_F4JIT] = 0;
     g_ival[IT_F4EXP] = 0;
     g_ival[IT_F4TAA] = 1;
@@ -2062,7 +2076,7 @@ static void menu_read_values(void)
     g_out_pick = OUT_4K;
     g_render_size = 0;
     g_ival[IT_LODBIAS] = dc.texture_detail ? 1 : 0;
-    g_ival[IT_OVLPOS] = OVLPOS_TOP;
+    g_ival[IT_OVLPOS] = (dc.perf_overlay == REVO_POVL_BOTTOM) ? OVLPOS_BOTTOM : OVLPOS_TOP;
     return;
 #endif
     g_ival[IT_MODE] = menu_mode_from_switches();
@@ -2494,7 +2508,9 @@ static void menu_hz_bringup(int32_t handle)
              (unsigned long)(uint64_t)reg->hz120_sup);
         return;
     }
-    const bool want = !flag_on("revo-60hz") && !flag_on("revo-fixed30");
+    struct revo_display_plan rdp;
+    revo_display_boot_plan(REVO_CFG_PATH, REVO_DCAPS_PATH, nullptr, nullptr, &rdp);
+    const bool want = rdp.want_boot_120hz != 0;
 #else
     const bool want = flag_on("patch-120hz");
 #endif
@@ -3710,31 +3726,45 @@ static void *menu_thread(void *arg)
     int drawn_hdr = -1, s_drawn_hdr = -1;
     uint64_t s_drawn_t = 0;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    const uint64_t revo_load_t0 = tsc();
-    uint64_t revo_load_done_t0 = 0, revo_load_last_draw = 0;
+    int revo_prev_lph = -1;
+    uint64_t revo_phase_t0 = tsc();
+    uint64_t revo_load_last_draw = 0;
     uint32_t revo_load_tick = 0;
-    bool revo_load_finished = false;
-    __atomic_store_n(&g_revo_load_show, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_revo_load_show, false, __ATOMIC_RELEASE);
 #endif
     for (;;)
     {
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
         lang_step();
         mgg_write_pending(); /* F4z2 part B: the Game graphics own choices -> their file (here: off the frame path) */
+#endif
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-        if (!revo_load_finished)
         {
             const uint64_t lt = tsc();
             const int lph = __atomic_load_n(&g_revo_load_phase, __ATOMIC_ACQUIRE);
-            if ((lph == 2 || lph == 3) && revo_load_done_t0 == 0)
-                revo_load_done_t0 = lt;
-            if ((revo_load_done_t0 != 0 && TSC_NS(revo_load_done_t0, lt) >= 4000000000ull) ||
-                TSC_NS(revo_load_t0, lt) >= 45000000000ull)
+            if (lph != revo_prev_lph)
             {
-                revo_load_finished = true;
-                __atomic_store_n(&g_revo_load_show, false, __ATOMIC_RELEASE);
+                revo_prev_lph = lph;
+                revo_phase_t0 = lt;
+                if (lph == 1 || lph == 3)
+                    __atomic_store_n(&g_revo_load_show, true, __ATOMIC_RELEASE);
             }
+            const int ups_now = __atomic_load_n(&g_revo_live_upscaling, __ATOMIC_ACQUIRE);
+            const bool safe_now = __atomic_load_n(&g_revo_safe_mode, __ATOMIC_ACQUIRE) != 0;
+            if (lph == 0)
+            {
+                if (safe_now || ups_now == REVO_UPS_GAME_TAA || ups_now == REVO_UPS_OFF ||
+                    TSC_NS(revo_phase_t0, lt) >= 45000000000ull)
+                    __atomic_store_n(&g_revo_load_show, false, __ATOMIC_RELEASE);
+                else
+                    __atomic_store_n(&g_revo_load_show, true, __ATOMIC_RELEASE);
+            }
+            else if (lph == 2 && TSC_NS(revo_phase_t0, lt) >= 3000000000ull)
+                __atomic_store_n(&g_revo_load_show, false, __ATOMIC_RELEASE);
+            else if (lph == 3 && TSC_NS(revo_phase_t0, lt) >= 6000000000ull)
+                __atomic_store_n(&g_revo_load_show, false, __ATOMIC_RELEASE);
         }
-#endif
+#else
         /* the status banner: what to say now */
         {
             static int said_on = 0, ul_was = 0;
@@ -3777,6 +3807,7 @@ static void *menu_thread(void *arg)
                 menu_note("CHANGE NOT APPLIED", "RESTART THE GAME", 6000);
             ul_was = ul;
         }
+#endif
         const bool note = menu_note_on();
         const bool open = g_menu_open, stats = menu_stats_on();
         static uint32_t b_drawn_seq = 0;
@@ -4074,6 +4105,48 @@ alignas(0x4000) static uint8_t g_menu_stack[256u * 1024u];
 static bool g_menu_facts_hdr = false, g_menu_facts_120 = false;
 static void menu_install(void)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    lk_load();    /* RevoFX V3.2: live Vignette / CA / Film Grain Timecycle hook (from revofx.cfg) */
+    const int64_t dms = sceKernelGetDirectMemorySize();
+    g_menu_dms_mib = dms >> 20;
+    g_menu_model = dms < (INT64_C(8) << 30) ? 0 : dms < (INT64_C(13056) << 20) ? 1 : 2;
+    ul_start_native();
+    menu_read_values();
+    g_menu_facts_hdr = menu_hdr_now(), g_menu_facts_120 = menu_screen_120();
+    md_init_tiling();
+    g_menu_install_t = tsc();
+    const uint64_t cur = *(volatile uint64_t *)(uintptr_t)MENU_PAD_GOT;
+    if (!cur || (cur >= GAME_BASE && cur < GAME_BASE + GB(0xe7c8000ull)))
+        g_menu_hook_rc = 1;
+    else
+    {
+        g_menu_orig_pad = cur;
+        const uint64_t page = MENU_PAD_GOT & ~0x3fffull;
+        if (mprotect((void *)(uintptr_t)page, 0x4000, 0x3) != 0)
+            g_menu_hook_rc = 2;
+        else
+        {
+            *(volatile uint64_t *)(uintptr_t)MENU_PAD_GOT = (uint64_t)(uintptr_t)&menu_pad_hook;
+            mprotect((void *)(uintptr_t)page, 0x4000, 0x1);
+            g_menu_hook_rc = 0;
+        }
+    }
+    if (g_menu_hook_rc == 0)
+    {
+        pthread_attr_t attr;
+        pthread_t th = {};
+        if (pthread_attr_init(&attr) == 0)
+        {
+            if (pthread_attr_setstack(&attr, g_menu_stack, sizeof(g_menu_stack)) == 0)
+                g_mthread_rc = pthread_create(&th, &attr, menu_thread, nullptr);
+            pthread_attr_destroy(&attr);
+        }
+    }
+    flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
+         "menu: RevoFX V3.2 HUD/Anti-Lag ready (scePadReadState %#llx, menu thread %d; native PAUSE->REVO-FX tab)\n",
+         (unsigned long long)g_menu_orig_pad, g_mthread_rc);
+    return;
+#endif
     /* RevoFX V2.1: skip wf_load / tr_load / tc_load; keep lk_load (live Vignette/CA/Grain). */
 #if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     tc_load();    /* the lighting switch (tclight.inc): its table against the game's var table, the row from its
@@ -4203,41 +4276,36 @@ static void menu_poll(void)
     wf_light_poll(); /* WINDYLIGHTING's Lighting row: tclight.inc's state after tc_poll's look */
     cg_row_poll();   /* ADVANCED · CARS's Glossy cars row: the worker's mode (cargloss.inc) */
 #else
-    /* RevoFX V2.2: lightweight VRAM budget warning banner (read-only: NEVER auto-downgrades). */
+    /* RevoFX V3.2: lightweight VRAM budget warning banner fed from hk_thread cached atomics (zero worker I/O). */
     {
-        static uint64_t s_bw_poll_t = 0, s_bw_last_warn_t = 0;
+        static uint64_t s_bw_last_warn_t = 0;
         const uint64_t bnow = tsc();
-        if (s_bw_poll_t == 0 || TSC_NS(s_bw_poll_t, bnow) >= 2000000000ull)
+        const uint32_t vuse = __atomic_load_n(&g_revo_diag_vram_used, __ATOMIC_ACQUIRE);
+        const uint32_t vbud = __atomic_load_n(&g_revo_diag_vram_budget, __ATOMIC_ACQUIRE);
+        const uint32_t vref = __atomic_load_n(&g_revo_diag_vram_refused, __ATOMIC_ACQUIRE);
+        const int vwarn = __atomic_load_n(&g_revo_diag_vram_warn, __ATOMIC_ACQUIRE);
+        if (vwarn && (s_bw_last_warn_t == 0 || TSC_NS(s_bw_last_warn_t, bnow) >= 60000000000ull))
         {
-            s_bw_poll_t = bnow;
-            char bbuf[192];
-            const ssize_t bn = menu_read_file("/data/viceFx/ps5-framegen-logs/ps5-revo-budget.txt", bbuf, sizeof(bbuf) - 1);
-            if (bn > 0)
-            {
-                bbuf[bn] = '\0';
-                unsigned pct = 0, refused = 0, warn = 0;
-                const char *pp = strstr(bbuf, "pct=");
-                const char *pr = strstr(bbuf, "refused=");
-                const char *pw = strstr(bbuf, "warn=");
-                if (pp)
-                    pct = (unsigned)strtoul(pp + 4, nullptr, 10);
-                if (pr)
-                    refused = (unsigned)strtoul(pr + 8, nullptr, 10);
-                if (pw)
-                    warn = (unsigned)strtoul(pw + 5, nullptr, 10);
-                if (warn && (s_bw_last_warn_t == 0 || TSC_NS(s_bw_last_warn_t, bnow) >= 60000000000ull))
-                {
-                    s_bw_last_warn_t = bnow;
-                    char l2[40];
-                    if (refused > 0)
-                        snprintf(l2, sizeof(l2), "REFUSED:%u - TRY 1080P/2K", refused);
-                    else
-                        snprintf(l2, sizeof(l2), "%u%% USED - TRY 1080P/2K", pct);
-                    menu_note("VRAM WARNING", l2, 5000);
-                }
-            }
+            s_bw_last_warn_t = bnow;
+            char l2[40];
+            if (vref > 0)
+                snprintf(l2, sizeof(l2), "REFUSED:%u - LOW VRAM", (unsigned)vref);
+            else
+                snprintf(l2, sizeof(l2), "%u%% USED (%u/%uM)",
+                         vbud ? (unsigned)(vuse * 100u / vbud) : 0u, (unsigned)vuse, (unsigned)vbud);
+            menu_note("VRAM WARNING", l2, 5000);
         }
     }
+    if (g_hz_remeasure_t && tsc() >= g_hz_remeasure_t)
+    {
+        g_hz_remeasure_t = 0;
+        const double hz = g_vblank_ticks ? (double)g_tsc_hz / (double)g_vblank_ticks : 0.0;
+        if (hz < 100.0)
+            measure_refresh(g_hz_handle);
+        else
+            flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt", "refresh: already %.2f Hz - kept, not measured again\n", hz);
+    }
+    return;
 #endif
     const bool open = g_menu_open;
     if (!g_menu_pad_logged && g_menu_install_t && TSC_NS(g_menu_install_t, tsc()) > 20000000000ull)

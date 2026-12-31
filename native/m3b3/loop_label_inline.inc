@@ -50,9 +50,17 @@ static volatile int g_revo_live_gpu_busy = -1;
 static volatile uint32_t g_revo_live_cache_files = 0u, g_revo_live_cache_build_ms = 0u;
 static volatile int g_revo_live_cache_state = 0; /* 0=OFF, 1=COLD, 2=WARM, 3=ERR */
 static volatile int g_revo_live_vrr_hw = REVO_VRR_HW_UNKNOWN;
+static volatile int g_revo_live_vrr_lfc = 0;
 static volatile int g_revo_live_switch_err = 0;
+static volatile uint32_t g_revo_live_fps_x10 = 0u;
+static volatile uint32_t g_revo_diag_vram_used = 0u;
+static volatile uint32_t g_revo_diag_vram_budget = 0u;
+static volatile uint32_t g_revo_diag_vram_refused = 0u;
+static volatile int g_revo_diag_vram_warn = 0;
 static volatile int g_revo_safe_mode = 0;
 static struct revo_vrr_meas g_revo_vrr_meas = {};
+static void revo_stab_io_poll(void);
+static void revo_stab_worker_fast(void);
 static volatile bool g_revo_fixed30 = false; /* worker -> flip_hook: synced from g_revo_live_fixed30 */
 extern "C" int32_t sceVideoOutGetResolutionStatus(int32_t handle, void *status);
 static void revo_probe_disp_res(int32_t handle)
@@ -111,16 +119,8 @@ static void revo_hitch_flush(void)
     const size_t len = revo_hitch_format(&snap, buf, sizeof(buf));
     if (len == 0)
         return;
-    static const char k_tmp[] = "/data/viceFx/ps5-framegen-logs/ps5-revo-hitch.txt.tmp";
     static const char k_dst[] = "/data/viceFx/ps5-framegen-logs/ps5-revo-hitch.txt";
-    const int fd = open(k_tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd >= 0)
-    {
-        (void)!write(fd, buf, len);
-        (void)fsync(fd);
-        close(fd);
-        (void)rename(k_tmp, k_dst);
-    }
+    (void)revo_write_atomic_text_nosync(k_dst, buf, len);
 }
 #endif
 
@@ -426,17 +426,21 @@ static void *hk_thread(void *arg)
     (void)arg;
     uint64_t next = 0, next_sweep = 0;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    uint64_t next_hitch = 0;
+    uint64_t next_hitch = 0, next_stab_io = 0;
     uint32_t seen_hitch_dirty = 0;
 #endif
     for (;;)
     {
         const uint64_t now = tsc();
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
         if (now >= next_sweep)
         {
             vfx_late_sweep(); /* before the stat pass, so a moved switch reads on in this round */
             next_sweep = now + NS_TO_TSC(2000000000ull);
         }
+#else
+        (void)next_sweep;
+#endif
         const int n = __atomic_load_n(&g_sw_n, __ATOMIC_ACQUIRE);
         for (int i = 0; i < n; i++)
         {
@@ -446,7 +450,7 @@ static void *hk_thread(void *arg)
             else if (w == 0 && rmdir(g_sw[i].path) != 0)
                 (void)unlink(g_sw[i].path);
         }
-        if (now >= next)
+        if (n > 0 && now >= next)
         {
             for (int i = 0; i < n; i++)
             {
@@ -462,6 +466,13 @@ static void *hk_thread(void *arg)
             next = now + NS_TO_TSC(250000000ull);
 #endif
         }
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        if (now >= next_stab_io)
+        {
+            revo_stab_io_poll(); /* V3.2: ALL /data config/VRR/diag/status I/O runs here, never on frame_worker */
+            next_stab_io = now + NS_TO_TSC(500000000ull);
+        }
+#endif
         if (__atomic_exchange_n(&g_hk_counters, false, __ATOMIC_ACQ_REL))
             write_counters("running");
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
@@ -1411,12 +1422,82 @@ static void poll_live_switches(void)
 {
     const tr_busy_probe busy_probe("the switches poll"); /* F8.5 (trainer.inc): a build in here (LSFG's, FSR3's, MOTION's) marks the launch busy */
     struct stat st;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX V3.2: 100% pure-RAM worker poll — ZERO /data file I/O or legacy ps5-fg-* stat() polling. */
+    revo_stab_worker_fast();
+    menu_poll();
+    if (!g_off_direct_logged)
+    {
+        g_off_direct = true;
+        g_off_direct_logged = true;
+        flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
+             "live: RevoFX V3.2 direct flip ON (zero-copy GPU flip whenever HUD/loading card hidden)\n");
+    }
+    if (!g_np_off_logged)
+    {
+        g_np_off = false;
+        g_np_off_logged = true;
+    }
+    uint32_t want = 0;
+    __atomic_store_n(&g_revo_fixed30, __atomic_load_n(&g_revo_live_fixed30, __ATOMIC_ACQUIRE) != 0, __ATOMIC_RELEASE);
+    {
+        const bool lfc = (__atomic_load_n(&g_revo_live_vrr_lfc, __ATOMIC_ACQUIRE) != 0);
+        if (lfc != __atomic_load_n(&g_revo_vrr_lfc, __ATOMIC_ACQUIRE))
+        {
+            __atomic_store_n(&g_revo_vrr_lfc, lfc, __ATOMIC_RELEASE);
+            flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
+                 "vrr: lfc-active -> %s (3D gameplay pacing: %s)\n",
+                 lfc ? "ON" : "OFF", lfc ? "TSC 33.33ms limiter" : "auto");
+        }
+    }
+    live_step();
+    {
+        const uint32_t fps_was = g_game_fps, step_was = g_game_step;
+        game_fps_read();
+        if (g_game_fps != fps_was || g_game_step != step_was)
+        {
+            g_period_ticks = live_period(0, g_vblank_ticks);
+            flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
+                 "live: game frame rate %u -> %u fps (0 = free; step %08x) - %s; limiter %.2f fps base\n", fps_was,
+                 g_game_fps, g_game_step, g_game_fps_why, g_period_ticks ? (double)g_tsc_hz / (double)g_period_ticks : 0.0);
+        }
+    }
+    g_even_off = false;
+    g_eb_off = false;
+    g_space_off = false;
+    g_ft_on = false;
+    g_hold2 = false;
+    g_gens = 0;
+    g_cmd_ring_on = true;
+    g_late_drop_on = true;
+    g_hide_gens = false;
+    g_gate_on = false;
+    revo_hdr_poll();
+    if (revo_rest_worker_poll(g_tsc_hz >= 1000u ? tsc() / (g_tsc_hz / 1000u) : 0u, g_vkdevice) == 1)
+    {
+        /* Rest Mode resumed: reset pacing/VRR/hitch anchors so suspend duration never corrupts metrics */
+        revo_vrr_meas_reset(&g_revo_vrr_meas);
+        g_last_flip_tsc = 0;
+        if (__atomic_exchange_n(&g_revo_hitch_lock, 1u, __ATOMIC_ACQUIRE) == 0u)
+        {
+            g_revo_hitch.prev_tsc = 0u;
+            __atomic_store_n(&g_revo_hitch_lock, 0u, __ATOMIC_RELEASE);
+        }
+    }
+    padhook_poll();
+    antilag_poll();
+#if G6_FSR4_F4
+    f4_poll();
+    f4k_poll();
+    f4v_poll();
+#endif
+    (void)want;
+    (void)st;
+    return;
+#endif
 #if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     menu_poll(); /* the menu's changed values -> the switches read below (they apply at once) */
     stab_poll(); /* the settings tab (stab.inc): the game's rows <-> the WindyFilm picks, its logs */
-#else
-    revo_stab_poll(); /* RevoFX V3.1: unified config load/save/WebUI sync BEFORE consumers poll */
-    menu_poll();
 #endif
     uint32_t want = g_gens_auto;
     {

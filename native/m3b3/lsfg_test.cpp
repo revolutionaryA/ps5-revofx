@@ -2496,6 +2496,9 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
             measure_refresh(g_reg_handle);
         else
             flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt", "refresh: no game handle in m2inj's struct -> 1 generated per real, 30 fps\n");
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        revo_stab_start(); /* V3.2: synchronous config, Safe Mode, display plan & native tab init before worker/FSR4 */
+#endif
 #endif
     }
     /* (b3) the frame worker: an 8 MiB stack, the pthread_attr_setstack + pthread_create pattern proven

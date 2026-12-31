@@ -461,6 +461,33 @@ static inline int revo_cfg_load(const char *path, struct revo_config *out)
     return revo_cfg_parse(buf, out) == 0 ? 1 : -1;
 }
 
+static inline int revo_write_atomic_text_nosync(const char *path, const char *buf, size_t len)
+{
+    if (!path || path[0] == '\0' || !buf || len == 0u)
+        return -1;
+    char tmp[320];
+    const int tn = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    if (tn <= 0 || (size_t)tn >= sizeof(tmp))
+        return -1;
+    FILE *f = fopen(tmp, "wb");
+    if (!f)
+        return -1;
+    const size_t wn = fwrite(buf, 1u, len, f);
+    const int flush_rc = fflush(f);
+    const int close_rc = fclose(f);
+    if (wn != len || flush_rc != 0 || close_rc != 0)
+    {
+        (void)unlink(tmp);
+        return -1;
+    }
+    if (rename(tmp, path) != 0)
+    {
+        (void)unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
+
 static inline int revo_write_atomic_text(const char *path, const char *buf, size_t len)
 {
     if (!path || path[0] == '\0' || !buf || len == 0u)
@@ -564,7 +591,7 @@ static inline int revo_status_save_atomic(const char *path, const struct revo_cf
         return -1;
     char buf[1024];
     const size_t len = revo_status_format_json(s, buf, sizeof(buf));
-    return revo_write_atomic_text(path, buf, len);
+    return revo_write_atomic_text_nosync(path, buf, len);
 }
 
 /* ---- 500 ms debounce helper for high-cost Upscaling mode switches ---- */

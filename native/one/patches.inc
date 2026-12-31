@@ -535,10 +535,16 @@ int one_patch_game(int pid) {
     if (known != 1)
         return known;
     static int loaded_for; /* the players' files: read once for a game process */
+    static int said; /* this can run more than once for one launch (0 = not readable yet): say it once */
     if (loaded_for != pid) {
+#if REVO_QUALITY_ONLY
+        g_gp_rcfg_loaded = 0;
+        said = 0;
+#else
         st_at_game_launch(); /* before any switch is read for this game process */
         up_load();
         gp_list_presets();
+#endif
         loaded_for = pid;
     }
     int want[GP_COUNT], n = 0, fov = 0;
@@ -548,7 +554,6 @@ int one_patch_game(int pid) {
     int64_t dms_mib = 0;
     const int model = gp_model(&dms_mib);
     const int keep = gp_keep_pssr();
-    static int said; /* this can run more than once for one launch (0 = not readable yet): say it once */
     /* PSSR ON: whether PSSR can really be live decides "PSSR off" and the GPU memory below (read-only here) */
     int pssr = GP_PSSR_NO;
     if (keep && model != GP_MODEL_BASE) {
@@ -592,6 +597,7 @@ int one_patch_game(int pid) {
             }
         }
 #endif
+#if !REVO_QUALITY_ONLY
         /* Dynamic weather (every cycle, no forecast) and the Story Mode Weather Fix (the chapter's season) pull the
          * weather two ways: one at a time, the story fix when both are on (the menu keeps them apart) */
         if (want[i] && strcmp(id, "weather") == 0 && gp_on("weather-story")) {
@@ -600,6 +606,7 @@ int one_patch_game(int pid) {
                     "time, not applied\n", GP_NOW[i].name);
             want[i] = 0;
         }
+#endif
         if (strcmp(id, "gpumem") == 0 && !want[i] && (model == GP_MODEL_BASE || (pssr_live && model == GP_MODEL_PRO))) {
             want[i] = 1;
             if (!said && model == GP_MODEL_BASE)
@@ -663,23 +670,30 @@ int one_patch_game(int pid) {
                     model != GP_MODEL_PRO ? "this is not a PS5 Pro" : "PSSR is still live");
             want[i] = 0;
         }
-        /* lighter shadows and volumetrics: in RevoFX pure 30fps ultra-quality builds this stays OFF by default on
-         * base PS5 (only enabled if the user explicitly creates /data/viceFx/ps5-fg-patch-lightgfx) so full shadows
-         * and volumetrics are preserved and controllable from Game Graphics. */
+        /* lighter shadows and volumetrics: in RevoFX pure 30fps ultra-quality builds, force OFF all legacy
+         * graphics-altering patches so stock PS5 graphics are always preserved even if old switch files exist. */
+#if REVO_QUALITY_ONLY
+        if (strcmp(id, "lightgfx") == 0 || strcmp(id, "qualitylock") == 0 || strcmp(id, "lodlock") == 0 ||
+            strcmp(id, "nodof") == 0 || strcmp(id, "nolensflare") == 0 || strcmp(id, "gfxtab") == 0 ||
+            strcmp(id, "ps5-preset-taa") == 0) {
+            if (want[i] && !said)
+                out("game patches: \"%s\" skipped in RevoFX (preserves stock PS5 graphics)\n", GP_NOW[i].name);
+            want[i] = 0;
+        }
+#else
         if (strcmp(id, "lightgfx") == 0) {
             if (gp_on("lightgfx-off")) {
                 if (!said)
                     out("game patches: \"%s\" off (/data/viceFx/ps5-fg-patch-lightgfx-off)\n", GP_NOW[i].name);
                 want[i] = 0;
-#if !REVO_QUALITY_ONLY
             } else if (!want[i] && model == GP_MODEL_BASE) {
                 want[i] = 1;
                 if (!said)
                     out("game patches: base PS5: \"%s\" on by default - GPU time for frame generation "
                         "(/data/viceFx/ps5-fg-patch-lightgfx-off turns it off)\n", GP_NOW[i].name);
-#endif
             }
         }
+#endif
 #if REVO_QUALITY_ONLY
         /* RevoFX smart 30fps mode:
          * - By default (unless /data/viceFx/ps5-fg-revo-fixed30), apply fps-full so GTA VI measures real delta time
@@ -736,7 +750,10 @@ int one_patch_game(int pid) {
 #if REVO_QUALITY_ONLY
             /* RevoFX V3.2: single-source-of-truth opt-out for vignette/dark edges and weather. */
             if (strcmp(id, "novignette") == 0 || strcmp(id, "nodarkedges") == 0) {
-                if (gp_revo_vig_on() || gp_on("novignette-off") || gp_on("nodarkedges-off")) {
+                const struct revo_config *rc = gp_rcfg();
+                const int vig_on = rc ? (rc->vignette != 0)
+                                      : (gp_revo_vig_on() || gp_on("novignette-off") || gp_on("nodarkedges-off"));
+                if (vig_on) {
                     if (!said)
                         out("game patches: \"%s\" off (Vignette set to GAME)\n", GP_NOW[i].name);
                     want[i] = 0;
@@ -836,10 +853,15 @@ int one_patch_game(int pid) {
     said = 1;
     const int restore = pssr == GP_PSSR_RESTORE;
     const int res_prof = gp_res_profile_want();
+#if REVO_QUALITY_ONLY
+    const int gfxtab = 0, gfxprobe = 0, seriess = 0, keytest = 0;
+    (void)model;
+#else
     const int gfxtab = gt_wanted(); /* gfxtab.inc: the Graphics settings tab, written last (its code goes around the rest) */
     const int gfxprobe = gpb_wanted(); /* gfxprobe.inc (F4z): the graphics settings probe, after the tab */
     int ss_level, ss_allow, ss_page; /* seriess.inc (F4z2): the Series S settings, after the probe */
     const int seriess = ss_wanted(model, &ss_level, &ss_allow, &ss_page), keytest = ss_keytest_wanted();
+#endif
     if (!n && !restore && !res_prof && !up_want && !gfxtab && !gfxprobe && !seriess && !keytest) {
         out("game patches: none switched on\n");
         up_snapshot_padding((pid_t)pid, base); /* if readable yet: the VI-Patch list's #taken */
@@ -978,8 +1000,13 @@ int one_patch_game(int pid) {
         for (int i = 0; i < GP_COUNT; i++)
             if (want[i] && strcmp(GP_NOW[i].id, "pssr-35") == 0)
                 keep_pssr = 1;
-        gp_apply_res_profile((pid_t)pid, base, res_prof, keep_pssr, gp_res_upscale_want(), &applied, done,
-                             sizeof(done));
+        gp_apply_res_profile((pid_t)pid, base, res_prof, keep_pssr,
+#if REVO_QUALITY_ONLY
+                             0,
+#else
+                             gp_res_upscale_want(),
+#endif
+                             &applied, done, sizeof(done));
     }
     up_apply((pid_t)pid, base, want);
     if (gfxtab)

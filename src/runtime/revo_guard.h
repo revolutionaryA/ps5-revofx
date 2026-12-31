@@ -166,6 +166,28 @@ static inline int revo_safe_boot_begin(const char *marker_path, const char *safe
     return 0;
 }
 
+/* Split Safe Start helpers (V3.2 audit fix):
+ *  - revo_safe_boot_check_prev(): inspect previous session's marker ONLY; never writes a new
+ *    marker while waiting for the ELF loader or game launch (prevents false Safe Mode on retries
+ *    or PS5 reboots without launching GTA VI).
+ *  - revo_safe_boot_mark_started(): write marker ONLY after find_game() > 0 actually starts
+ *    and NOT while already running in Safe Mode. */
+static inline int revo_safe_boot_check_prev(const char *marker_path, const char *safe_mode_path) {
+    if (revo_guard_exists(marker_path)) {
+        (void)unlink(marker_path);
+        (void)revo_guard_touch_sync(safe_mode_path);
+        return 1;
+    }
+    (void)unlink(safe_mode_path);
+    return 0;
+}
+
+static inline int revo_safe_boot_mark_started(const char *marker_path, int safe_mode) {
+    if (safe_mode)
+        return 0;
+    return revo_guard_touch_sync(marker_path);
+}
+
 static inline int revo_safe_boot_healthy(long real_flips, uint64_t elapsed_s) {
     return (real_flips >= REVO_HEALTHY_FRAMES || elapsed_s >= (uint64_t)REVO_SAFE_SURVIVE_S) ? 1 : 0;
 }

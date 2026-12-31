@@ -57,10 +57,11 @@ static void revo_quiet_poll(uint64_t now)
 static void lk_read_revo_visuals(lk_vals &v)
 {
     v = lk_defaults();
-    const bool vig_on = flag_on(REVO_SW_VIG_ON);
-    const bool ca_on = flag_on(REVO_SW_CA_ON);
-    const bool grain_on = flag_on(REVO_SW_GRAIN_ON);
-    revo_visual_flags_to_lk(vig_on, ca_on, grain_on, &v.gvig, &v.glens, &v.ggrain);
+    struct revo_config dc;
+    revo_cfg_defaults(&dc);
+    (void)revo_cfg_load(REVO_CFG_PATH, &dc);
+    revo_visual_flags_to_lk(dc.vignette != 0, dc.chromatic_aberration != 0, dc.film_grain != 0,
+                            &v.gvig, &v.glens, &v.ggrain);
 }
 static int lk_view_val(int row) { (void)row; return 0; }
 static void lk_read_locks(lk_vals &v) { v.qlock = 0; v.llock = 0; }
@@ -77,38 +78,26 @@ static void lk_load(void)
     lk_read_revo_visuals(v);
     revo_quiet_init();
     const bool thunk_ok = lk_publish_thunk();
-    /* Ensure ps5-fg-look reflects the 3 independent visual flags (default: all OFF -> hook needed). */
+    /* V3.2: zero legacy ps5-fg-look / ps5-fg-look.txt writes; lookhook.inc gates solely on Safe Mode. */
     const bool need_hook = !revo_visual_all_stock(v.gvig != 0, v.glens != 0, v.ggrain != 0);
-    flag_set(LK_SW, need_hook);
     g_lk_sw_launch = need_hook;
     lk_table t;
     const uint32_t entries = lk_build_table(v, t);
     (void)lk_publish_table(t);
+    mpad_lock();
     g_lk = v;
+    g_lk_rev_done = __atomic_load_n(&g_lk_rev, __ATOMIC_ACQUIRE);
+    mpad_unlock();
     g_lk_ps.state = lk_state(false, false, false, lk_is_stock(v));
-    lk_save(v);
-    flog(LK_LOG, "RevoFX V2.3 visuals: thunk %p, shared %p%s; hook %s; vig=%s ca=%s grain=%s (%u entries)\n",
+    flog(LK_LOG, "RevoFX V3.2 visuals: thunk %p, shared %p%s; hook %s; vig=%s ca=%s grain=%s (%u entries)\n",
          (void *)&lk_thunk, (void *)&g_lk_shared, thunk_ok ? "" : " (NOT written)",
          need_hook ? "ON (live Timecycle)" : "OFF (all game original)",
          v.gvig ? "GAME" : "OFF", v.glens ? "GAME" : "OFF", v.ggrain ? "GAME" : "OFF", entries);
 }
 
-static void lk_save(const lk_vals &v)
+[[maybe_unused]] static void lk_save(const lk_vals &v)
 {
-    char line[LK_LINE_MAX];
-    if (lk_format(line, sizeof(line), v) <= 0)
-        return;
-    flag_set(LK_SW, !lk_is_stock(v));
-    if (strcmp(line, g_lk_saved) != 0)
-    {
-        const int fd = open(LK_TXT_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0777);
-        if (fd >= 0)
-        {
-            (void)!write(fd, line, strlen(line));
-            close(fd);
-            snprintf(g_lk_saved, sizeof(g_lk_saved), "%s", line);
-        }
-    }
+    (void)v;
 }
 
 static void lk_poll(void)
@@ -116,38 +105,26 @@ static void lk_poll(void)
     const uint64_t now = tsc();
     revo_quiet_poll(now);
     const uint32_t rev = __atomic_load_n(&g_lk_rev, __ATOMIC_ACQUIRE);
-    lk_vals sw_v;
-    lk_read_revo_visuals(sw_v);
     mpad_lock();
-    const bool sw_changed = (sw_v.gvig != g_lk.gvig || sw_v.glens != g_lk.glens || sw_v.ggrain != g_lk.ggrain);
-    if (rev != g_lk_rev_done)
-        sw_v = g_lk;
-    else if (sw_changed)
-        g_lk = sw_v;
+    const lk_vals cur = g_lk;
     mpad_unlock();
-    if (rev != g_lk_rev_done || sw_changed)
+    if (rev != g_lk_rev_done)
     {
         g_lk_rev_done = rev;
         g_lk_table_due = true;
-        g_lk_save_tsc = now ? now : 1;
-        flog(LK_LOG, "RevoFX V2.1 visuals live: vig=%s ca=%s grain=%s\n",
-             sw_v.gvig ? "GAME" : "OFF", sw_v.glens ? "GAME" : "OFF", sw_v.ggrain ? "GAME" : "OFF");
+        flog(LK_LOG, "RevoFX V3.2 visuals live: vig=%s ca=%s grain=%s\n",
+             cur.gvig ? "GAME" : "OFF", cur.glens ? "GAME" : "OFF", cur.ggrain ? "GAME" : "OFF");
     }
     if (g_lk_table_due)
     {
         lk_table t;
-        (void)lk_build_table(sw_v, t);
+        (void)lk_build_table(cur, t);
         g_lk_table_due = !lk_publish_table(t);
-    }
-    if (g_lk_save_tsc && TSC_NS(g_lk_save_tsc, now) >= 500000000ull)
-    {
-        g_lk_save_tsc = 0;
-        lk_save(sw_v);
     }
     bool tick_in = false;
     const bool ticking = lk_tick_health(now, &tick_in);
     const bool refused = g_lk_shared.seen && g_lk_shared.fail != LK_FAIL_NONE;
-    const int st = lk_state(tick_in, ticking, refused, lk_is_stock(sw_v));
+    const int st = lk_state(tick_in, ticking, refused, lk_is_stock(cur));
     if (st != g_lk_ps.state)
     {
         flog(LK_LOG, "look: State %s -> %s\n", LK_STATE_NAMES[g_lk_ps.state], LK_STATE_NAMES[st]);

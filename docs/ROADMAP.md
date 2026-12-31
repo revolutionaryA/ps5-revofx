@@ -119,6 +119,15 @@ RevoFX 专注于 **PS5 / PS5 Slim 原生 30 FPS 画质增强**，提供自动显
 - **零开销画面修复**：集成 `Water Sun Fix`（移植自 `Diner0l/GTA6-Water-Sun-Fix`，GPL-3.0，高 4 字节先写防撕裂，默认开启且不增加设置行），WebUI 与状态 JSON 新增 `gpu_busy_pct`、`fsr4_gpu_us`、`vram`、`vrr_hw`、`watersun`、`safe_mode` 与 `cache_state` 真实诊断字段。
 - **待真机验证提示**：主机端单元/ASan/UBSan 测试通过**不代表**真机性能达标；`1260p → 4K FSR4 FULL` 在 PS5 Slim FW 12.20 极端场景（高速驾驶/雨夜/密集植被）下的 30 FPS 稳定性仍需真机实测日志确认。
 
+### 5.3 第二轮（3.2）逐调用深度审计与加固修复
+
+- **Safe Start 防误报**：拆分 `revo_safe_boot_check_prev()` 与 `revo_safe_boot_mark_started()`，`ps5fg_auto.c` 仅在 GTA VI 真正启动（`find_game() > 0`）且非安全模式时落盘 `revo-boot-active`，彻底消除 `:9021` 重试或未进游戏重启导致的误入安全模式。
+- **Water Sun Fix & 显存预算全链路可达**：抽离 `ps5fg_bg_tick()`，同步接入初始观察循环、`m3b3c_sbx_held()` 常驻循环与兜底常驻循环；支持最多 10 轮每 30 秒重试（适配慢进游戏）及激活后每 30 秒 4×8B 轻量复检（适配设备重置搬移着色器），空闲即释放 1 MiB 缓冲；同时接入 `revo_ws_apply_site()` 严格高 4 字节先写。
+- **修复 #08/#09/#10 实时视觉回退**：`menu_lk.inc` 彻底移除旧开关 `flag_on()` 轮询与 `lk_save()` 写入，仅响应 `revo_stab.inc` 的 `g_lk_rev` 更新。
+- **消除启动竞态与旧文件干扰**：`lsfg_test.cpp` 在 `measure_refresh()` 后同步调用 `revo_stab_start()`；`menu_read_values()` 改为真实读取 `revofx.cfg`；`patches.inc` 在新 PID 重置配置缓存、跳过旧 `settings.txt`/`gp_list_presets`/`gp_res_upscale_want()`/`weather-story` 干扰，并强制屏蔽 `lightgfx`/`qualitylock`/`lodlock`/`nodof`/`nolensflare`/`gfxtab`/`ps5-preset-taa`；`lookhook.inc` 仅按 Safe Mode 门控。
+- **零 I/O 渲染与工作线程**：拆分 `revo_stab_worker_fast()`（纯内存）与 `revo_stab_io_poll()`（迁移至 `hk_thread`），移除 `frame_worker` 内 15+ 旧开关 `sw_on()` 与 `vfx_late_sweep()`；高频遥测文件改用 `revo_write_atomic_text_nosync()` 消除每秒 `fsync()`；`f4_status_thread()` 实时输出 `g_revo_live_fps_x10`。
+- **加载卡片、HDMI 与休眠恢复**：`menu_thread()` 加载卡片支持 `FULL <-> SOLIZ` 切换与错误重新弹出，并在 `GAME TAA`/`OFF`/Safe Mode 下立即隐藏（避免 45 s CPU 拷贝开销）；`menu_note_on()` 尊重 `g_revo_loading_ind`；移除运行中 `menu_hz_apply()` 防 HDMI 黑屏；休眠唤醒重置 `g_revo_vrr_meas`、`g_last_flip_tsc`、`g_revo_hitch.prev_tsc` 及 `s_f4_prev_bypassed`。
+
 ### 5.1 第一轮（3.1）重构基线对比
 
 | 维度 | 重构前 (`v0.1-dev`) | 第一轮完成 (`3.1`) |

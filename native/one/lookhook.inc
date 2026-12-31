@@ -113,11 +113,18 @@ static void look_install_poll(void) {
 }
 
 static void look_install(pid_t pid, uintptr_t base) {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    if (revo_guard_exists(REVO_SAFE_MODE_PATH)) {
+        out("look: Safe Mode active - skipping live Timecycle hook\n");
+        return;
+    }
+#else
     struct stat st;
     if (stat("/data/viceFx/ps5-fg-look", &st) != 0) {
         out("look: no /data/viceFx/ps5-fg-look - no look tick, the game's code is not touched\n");
         return;
     }
+#endif
     if (base != 0x400000u) {
         out("look: the game is at %#lx, not 0x400000: no look tick\n", (unsigned long)base);
         return;

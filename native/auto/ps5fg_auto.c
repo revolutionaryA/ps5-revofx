@@ -379,6 +379,9 @@ int main(void) {
                      "you like."
                    : "Frame generation: automatic mode on.\nLaunch the game whenever you like.");
 #endif
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    int pending_safe = -1;
+#endif
     for (unsigned cycle = 1;; cycle++) {
         if (find_game() > 0) {
             logf_("cycle %u: the game is running - waiting for it to close (frame generation arms with the game closed)\n",
@@ -399,14 +402,17 @@ int main(void) {
             continue;
         }
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-        const int safe_mode = revo_safe_boot_begin(REVO_SAFE_MARKER_PATH, REVO_SAFE_MODE_PATH);
-        if (exists(GUARD))
-            (void)unlink(GUARD);
-        if (safe_mode) {
-            logf_("cycle %u: previous launch crashed early - entering SAFE MODE (native REVO-FX Settings stays open)\n",
-                  cycle);
-            notify("RevoFX Safe Mode: last launch crashed early.\nNative REVO-FX Settings stays open so you can adjust or reset.");
+        if (pending_safe < 0) {
+            pending_safe = revo_safe_boot_check_prev(REVO_SAFE_MARKER_PATH, REVO_SAFE_MODE_PATH);
+            if (exists(GUARD))
+                (void)unlink(GUARD);
+            if (pending_safe) {
+                logf_("cycle %u: previous launch crashed early - entering SAFE MODE (native REVO-FX Settings stays open)\n",
+                      cycle);
+                notify("RevoFX Safe Mode: last launch crashed early.\nNative REVO-FX Settings stays open so you can adjust or reset.");
+            }
         }
+        const int safe_mode = pending_safe;
 #else
         if (exists(GUARD)) {
             (void)unlink(GUARD);
@@ -460,6 +466,10 @@ int main(void) {
             nap(1);
         }
         logf_("cycle %u: the game started (pid %d)\n", cycle, (int)pid);
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        pending_safe = -1; /* consumed by this actual game launch */
+        (void)revo_safe_boot_mark_started(REVO_SAFE_MARKER_PATH, safe_mode);
+#endif
         g_web_game_running = 1;
         g_web_healthy = 0;
         int loaded = 0, healthy = 0, off = 0;

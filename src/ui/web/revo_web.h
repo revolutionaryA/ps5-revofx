@@ -92,7 +92,7 @@ struct revo_web {
 static const char k_revo_web_html[] =
     "<!doctype html><html lang=zh><head><meta charset=utf-8>"
     "<meta name=viewport content='width=device-width,initial-scale=1'>"
-    "<title>RevoFX V3.1</title><style>"
+    "<title>RevoFX V3.2</title><style>"
     ":root{color-scheme:dark;--bg:#0b0e16;--card:#141a28;--bd:#27324a;--tx:#e8edf7;--mu:#8e9bb6;--ac:#4cc9f0;--ok:#34d399;--er:#f87171}"
     "*{box-sizing:border-box}body{margin:0;padding:12px;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--tx)}"
     "h1{margin:0 0 8px;font-size:18px}h2{margin:0 0 8px;font-size:12px;color:var(--mu);text-transform:uppercase;letter-spacing:.5px}"
@@ -106,7 +106,7 @@ static const char k_revo_web_html[] =
     "pre{margin:0;max-height:240px;overflow:auto;background:#090c13;padding:8px;border-radius:8px;font:11.5px/1.35 ui-monospace,monospace;white-space:pre-wrap;word-break:break-all}"
     ".ok{color:var(--ok)}.er{color:var(--er)}input{width:105px;padding:5px 8px;border-radius:8px;border:1px solid var(--bd);background:#090c13;color:var(--tx)}"
     "</style></head><body>"
-    "<h1>RevoFX V3.1 <span class=kv id=st>...</span></h1>"
+    "<h1>RevoFX V3.2 <span class=kv id=st>...</span></h1>"
     "<div class=card><h2 id=h_st>实时状态</h2>"
     "<div id=pinbox style='display:none;margin-bottom:8px'>PIN: <input id=pin maxlength=6> <button class=btn onclick='savePin()'>OK</button></div>"
     "<pre id=sum>Loading...</pre></div>"
@@ -325,7 +325,7 @@ static inline void revo_web_set_ip(struct revo_web *w, uint32_t ip) {
     snprintf(w->addr, sizeof(w->addr), "%s", next);
     char path[224], msg[192];
     snprintf(path, sizeof(path), "%s/revo-web.txt", w->base_dir);
-    const int n = snprintf(msg, sizeof(msg), "RevoFX V3.1 WebUI:\nhttp://%s/?k=%s\n", w->addr, w->key);
+    const int n = snprintf(msg, sizeof(msg), "RevoFX V3.2 WebUI:\nhttp://%s/?k=%s\n", w->addr, w->key);
     const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0 && n > 0) {
         (void)!write(fd, msg, (size_t)n);

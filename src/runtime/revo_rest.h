@@ -235,7 +235,7 @@ static inline void revo_rest_init_runtime(void)
          (unsigned)g_revo_rest.open_mask);
 }
 
-static inline void revo_rest_worker_poll(uint64_t now_ms, VkDevice dev)
+static inline int revo_rest_worker_poll(uint64_t now_ms, VkDevice dev)
 {
     if (!g_revo_rest_inited)
         revo_rest_init_runtime();
@@ -249,6 +249,7 @@ static inline void revo_rest_worker_poll(uint64_t now_ms, VkDevice dev)
         flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
              "rest: suspend warning detected (info=%llu status=%#llx) - GPU drained, FSR4 paused\n",
              (unsigned long long)g_revo_rest.last_info, (unsigned long long)g_revo_rest.last_status);
+        return 0;
     }
     else if ((cur == REVO_REST_RUNNING || cur == REVO_REST_RESUMING || cur == REVO_REST_UNSUPPORTED) &&
              __atomic_load_n(&g_revo_rest_paused, __ATOMIC_RELAXED))
@@ -256,6 +257,8 @@ static inline void revo_rest_worker_poll(uint64_t now_ms, VkDevice dev)
         __atomic_store_n(&g_revo_rest_paused, false, __ATOMIC_RELEASE);
         flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
              "rest: resumed (%u -> %u) - FSR4 active\n", (unsigned)prev, (unsigned)cur);
+        return 1;
     }
+    return 0;
 }
 #endif
