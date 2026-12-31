@@ -7,7 +7,7 @@
  *     temporarily restores baseline refresh during measure_refresh(). Never creates `generating`.
  *   - Bypasses native_pace (SetFlipRate) during 3D gameplay when LFC is active so 30.00 fps uses
  *     our exact TSC limiter (avoiding NPW_FAST watchdog trips), while menus/map stay unlocked.
- *   - Exposes allowlisted lfc-even / lfc-off flag toggles for the LAN WebUI (:6160).
+ *   - Reads plugin preferences and requires a fresh heartbeat. Never writes lfc-off/even.
  */
 #pragma once
 
@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define REVO_VRR_DIR        "/data/ps5-vrr-unlock"
@@ -55,13 +56,19 @@ static inline int revo_vrr_probe(const char *vrr_dir, struct revo_vrr_status *ou
     int n;
     n = snprintf(p, sizeof(p), "%s/lfc-active", vrr_dir);
     if (n > 0 && (size_t)n < sizeof(p))
-        out->lfc_active = revo_vrr_path_exists(p);
+    {
+        struct stat st;
+        const time_t now = time(NULL);
+        out->lfc_active = stat(p, &st) == 0 && now > 0 && st.st_mtime > 0 &&
+                          now >= st.st_mtime && now - st.st_mtime <= 3;
+    }
     n = snprintf(p, sizeof(p), "%s/lfc-even", vrr_dir);
     if (n > 0 && (size_t)n < sizeof(p))
         out->lfc_even = revo_vrr_path_exists(p);
     n = snprintf(p, sizeof(p), "%s/lfc-off", vrr_dir);
     if (n > 0 && (size_t)n < sizeof(p))
         out->lfc_off = revo_vrr_path_exists(p);
+    if (out->lfc_off) out->lfc_active = 0;
     return 0;
 }
 
@@ -104,36 +111,6 @@ static inline int revo_vrr_boot_120hz_want(int force60, int fixed30)
     return (!force60 && !fixed30) ? 1 : 0;
 }
 
-static inline int revo_vrr_flag_allowed(const char *name)
-{
-    if (!name)
-        return 0;
-    return (strcmp(name, "lfc-even") == 0 || strcmp(name, "lfc-off") == 0) ? 1 : 0;
-}
-
-static inline int revo_vrr_set_flag(const char *vrr_dir, const char *name, int on)
-{
-    if (!vrr_dir || vrr_dir[0] == '\0' || strstr(vrr_dir, "..") != NULL)
-        return -1;
-    if (!revo_vrr_flag_allowed(name))
-        return -1;
-    char p[256];
-    const int n = snprintf(p, sizeof(p), "%s/%s", vrr_dir, name);
-    if (n <= 0 || (size_t)n >= sizeof(p))
-        return -1;
-    if (on)
-    {
-        (void)mkdir(vrr_dir, 0777);
-        (void)mkdir(p, 0777);
-    }
-    else
-    {
-        if (rmdir(p) != 0)
-            (void)unlink(p);
-    }
-    return 0;
-}
-
 static inline size_t revo_vrr_format_summary(const struct revo_vrr_status *st, uint64_t hz120_state,
                                              double measured_hz, char *buf, size_t cap)
 {
@@ -144,6 +121,8 @@ static inline size_t revo_vrr_format_summary(const struct revo_vrr_status *st, u
     {
         if (st->lfc_off)
             lfc_s = "OFF";
+        else if (st->lfc_active && (measured_hz < 118.0 || measured_hz > 121.81))
+            lfc_s = "WAIT_120HZ";
         else if (st->lfc_active && st->lfc_even)
             lfc_s = "ON(EVEN)";
         else if (st->lfc_active)

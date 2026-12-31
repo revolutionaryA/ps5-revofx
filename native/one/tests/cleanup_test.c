@@ -1,7 +1,4 @@
-/* Host test of a tester build's start-up switch handling (v0.9 TEST 4): the cleanup of what earlier test rounds left in
- * /data (cleanup.inc), and the settings profiles (profiles.inc: the built-in "default" turns the game's motion blur off
- * on a console with no settings). Runs in the run script's temporary folder, with ./t-data as /data.
- *   bash native/one/tests/run_profiles_test.sh */
+/* Host regression for the remaining tester cleanup. Runs in a private temporary directory. */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <fcntl.h>
@@ -14,11 +11,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-/* what ps5fg.c gives profiles.inc and cleanup.inc */
-#define FG_PROFILE_ROOT "t-data"
-#define FG_PROFILE_MARK "t-data/ps5-framegen-logs/ps5-fg-profile.txt"
 #define FG_CLEANUP_ROOT "t-data"
-enum { GP_MODEL_UNKNOWN, GP_MODEL_BASE, GP_MODEL_PRO }; /* patches.inc */
 static char g_out[1 << 14];
 static void out(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void out(const char *fmt, ...) {
@@ -31,7 +24,6 @@ static void out(const char *fmt, ...) {
     if (strlen(g_out) + strlen(line) < sizeof(g_out))
         strcat(g_out, line);
 }
-#include "../profiles.inc"
 #include "../cleanup.inc"
 
 static int g_fail = 0, g_checks = 0;
@@ -69,118 +61,14 @@ static void mkfile(const char *name, const char *text) {
     fputs(text, f);
     fclose(f);
 }
-static const char *mark(void) {
-    static char b[64];
-    b[0] = 0;
-    FILE *f = fopen(FG_PROFILE_MARK, "r");
-    if (f) {
-        size_t n = fread(b, 1, sizeof(b) - 1, f);
-        b[n] = 0;
-        fclose(f);
-    }
-    return b;
-}
 static void fresh(const char *title) {
     printf("\n== %s\n", title);
-    if (system("rm -rf t-data") != 0)
-        exit(2);
     mk("");
     mk("ps5-framegen-logs");
     g_out[0] = 0;
 }
-#define BASE_1300 GP_MODEL_BASE, 0x13000040u
-#define PRO_1300 GP_MODEL_PRO, 0x13000040u
 
 int main(void) {
-    fresh("a clean console: nothing to clean, the default profile turns the blur off");
-    fg_cleanup();
-    CHECK(!strstr(g_out, "cleanup:"), "no cleanup line when nothing was left");
-    fg_profiles(BASE_1300);
-    CHECK(has("ps5-fg-patch-noblur"), "patch-noblur created");
-    CHECK(!strcmp(mark(), "default\n"), "the mark names the default profile");
-    CHECK(strstr(g_out, "\"Default - motion blur off\" (default) applied") != NULL, "the log says so");
-    g_out[0] = 0;
-    fg_profiles(BASE_1300);
-    CHECK(g_out[0] == 0, "the next start: patch-noblur is a setting now, nothing more");
-
-    fresh("the menu wrote here with the blur ON: the player's choice stays");
-    mk("ps5-fg-mvfg");
-    mk("ps5-fg-huddetect"); /* the menu always writes the generator's and the HUD's switches */
-    fg_profiles(PRO_1300);
-    CHECK(!has("ps5-fg-patch-noblur"), "no patch-noblur");
-    CHECK(!strcmp(mark(), "own settings\n"), "marked as own settings");
-    CHECK(strstr(g_out, "settings of its own") != NULL, "the log says so once");
-    g_out[0] = 0;
-    fg_profiles(PRO_1300);
-    CHECK(g_out[0] == 0 && !has("ps5-fg-patch-noblur"), "and only once");
-
-    fresh("newer settings only (sharpening + colour): own settings too (the v0.5 list missed them)");
-    mk("ps5-fg-rcas-med");
-    mk("ps5-fg-color-cinema");
-    fg_profiles(PRO_1300);
-    CHECK(!has("ps5-fg-patch-noblur"), "no patch-noblur");
-
-    fresh("every switch deleted, the logs folder kept (mark 'own settings'): the default again");
-    mkfile("ps5-framegen-logs/ps5-fg-profile.txt", "own settings\n");
-    mk("ps5-fg-xml-0c65f701"); /* an XML entry is not a menu setting */
-    fg_profiles(PRO_1300);
-    CHECK(has("ps5-fg-patch-noblur"), "patch-noblur created");
-    CHECK(has("ps5-fg-xml-0c65f701"), "the XML entry kept");
-
-    fresh("every switch deleted after the default was applied once (mark 'default'): the default again");
-    mkfile("ps5-framegen-logs/ps5-fg-profile.txt", "default\n");
-    fg_profiles(BASE_1300);
-    CHECK(has("ps5-fg-patch-noblur"), "patch-noblur created");
-
-    fresh("a clean console asks for AUTO once; a settings.txt edit drops the request");
-    fg_profiles(PRO_1300);
-    CHECK(has("ps5-fg-preset-auto"), "the AUTO request made on a clean console");
-    g_out[0] = 0;
-    fg_auto_request_drop("settings.txt was edited");
-    CHECK(!has("ps5-fg-preset-auto"), "the request removed");
-    CHECK(strstr(g_out, "AUTO preset request is dropped") != NULL, "the log says so");
-    g_out[0] = 0;
-    fg_auto_request_drop("again");
-    CHECK(g_out[0] == 0, "nothing to drop: quiet");
-    mkfile("ps5-fg-preset-auto", ""); /* made by hand as a file */
-    fg_auto_request_drop("a file");
-    CHECK(!has("ps5-fg-preset-auto"), "a file request removed too");
-
-    fresh("an edit that switched every setting off: no profile, no AUTO (the edit is not undone)");
-    fg_edit_applied = 1;
-    fg_profiles(PRO_1300);
-    fg_edit_applied = 0;
-    CHECK(!has("ps5-fg-patch-noblur") && !has("ps5-fg-preset-auto"), "nothing applied, nothing asked");
-    CHECK(strstr(g_out, "left as the edit asks") != NULL, "the log says so");
-
-    fresh("an 11.60 Pro with no settings: its working profile, as before");
-    fg_profiles(GP_MODEL_PRO, 0x11600000u);
-    CHECK(has("ps5-fg-patch-fps-40") && has("ps5-fg-patch-120hz") && has("ps5-fg-patch-noblur") &&
-              has("ps5-fg-patch-skipintro") && has("ps5-fg-nosuspend"),
-          "the 11.60 profile's switches");
-    CHECK(!strcmp(mark(), "pro-11.60\n"), "the mark names it");
-    fresh("an 11.60 base PS5: the default");
-    fg_profiles(GP_MODEL_BASE, 0x11600000u);
-    CHECK(has("ps5-fg-patch-noblur") && !has("ps5-fg-patch-fps-40"), "default only");
-
-    fresh("a requested profile: the menu's settings reset, the player's XML entries and presets kept");
-    mk("ps5-fg-profile-default");
-    mk("ps5-fg-rcas-med");
-    mk("ps5-fg-color-cinema");
-    mk("ps5-fg-profile-balanced");
-    mk("ps5-fg-upscaler-taa");
-    mk("ps5-fg-fsr3");
-    mk("ps5-fg-xml-0c65f701");
-    mk("ps5-fg-presets");
-    mkfile("ps5-fg-presets/mine.txt", "x\n");
-    fg_profiles(BASE_1300);
-    CHECK(!has("ps5-fg-profile-default"), "the request folder removed");
-    CHECK(has("ps5-fg-patch-noblur"), "patch-noblur on");
-    CHECK(!has("ps5-fg-rcas-med") && !has("ps5-fg-color-cinema") && !has("ps5-fg-profile-balanced") &&
-              !has("ps5-fg-upscaler-taa") && !has("ps5-fg-fsr3"),
-          "the menu's settings off");
-    CHECK(has("ps5-fg-xml-0c65f701") && has("ps5-fg-presets/mine.txt"), "XML entry and presets kept");
-
     fresh("the cleanup: what earlier tests left goes, the player's things stay");
     static const char *const GONE[] = {"ps5-fg-off",          "ps5-fg-hidegens",      "ps5-fg-x2",
                                        "ps5-fg-blend2",       "ps5-fg-gate",          "ps5-fg-onecmd",
@@ -236,14 +124,6 @@ int main(void) {
     fg_cleanup();
     CHECK(!strstr(g_out, "cleanup: removed"), "the next start removes nothing more");
 
-    fresh("the cleanup, then the profiles: a console whose only switch was the UI-mask debug view is a clean one");
-    mk("ps5-fg-uimaskdebug");
-    fg_cleanup();
-    fg_profiles(BASE_1300);
-    CHECK(!has("ps5-fg-uimaskdebug") && has("ps5-fg-patch-noblur"), "debug view gone, blur off");
-
-    if (system("rm -rf t-data") != 0)
-        return 2;
-    printf("\nprofiles_test: %d checks, %d failed\n", g_checks, g_fail);
+    printf("\ncleanup_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail != 0;
 }

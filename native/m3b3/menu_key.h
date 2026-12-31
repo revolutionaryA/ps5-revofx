@@ -44,7 +44,7 @@ enum
  * digits, '+' and spaces: the pill face has them all (tests/menu_test.cpp checks) */
 #define MK_PILLS {"L1+R1+TOUCH", "HOLD 1 S", "L3+R3", "L3+R3 HOLD"}
 __attribute__((unused)) static const char *const MK_NAMES[MK_COUNT] = MK_PILLS;
-/* the switch of each value (/data/viceFx/ps5-fg-<name>); the default has none. native/one/settings.inc lists them */
+/* the switch of each value (/data/viceFx/ps5-fg-<name>); the default has none */
 __attribute__((unused)) static const char *const MK_SWITCHES[MK_COUNT] = {"", "menukey-hold", "menukey-l3r3",
                                                                           "menukey-l3r3-hold"};
 /* the worker log's "menu: open with ..." */

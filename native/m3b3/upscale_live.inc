@@ -83,7 +83,8 @@ enum
 {
     UL_KEEP = 0, /* as the game launched */
     UL_1080 = 1,
-    UL_720 = 2
+    UL_720 = 2,
+    UL_1260 = 3
 };
 /* a mode: the render (bits 0-3, UL_KEEP / UL_1080 / UL_720) | UL_OUT4K (4K output). At 4K the render is at
  * most 1080 (UL_KEEP there means 1080): 1440 into 4K was never run (memory) and is not offered.
@@ -108,13 +109,14 @@ static const char *const UL_NAMES_1440[3] = {"1440p output (post chain raised), 
 static inline const char *ul_name(uint32_t m)
 {
     const uint32_t r = m & 0xfu;
+    if (r == UL_1260 && (m & UL_OUT4K)) return "4K output, 2240x1260 input";
     if (r >= 3u)
         return "?";
     if (m & UL_OUT1440)
         return UL_NAMES_1440[r];
     return UL_NAMES[r + ((m & UL_OUT4K) ? 3u : 0u)];
 }
-static const uint32_t UL_RENDER_BITS[3] = {0, 0x3f000000u, 0x3eaaaaabu}; /* 1/2, 1/3 */
+static const uint32_t UL_RENDER_BITS[4] = {0, 0x3f000000u, 0x3eaaaaabu, 0x3f155785u}; /* existing Balanced scale */
 
 static volatile bool g_ul_ready = false; /* checked at bring-up: the hook can go in (the fallback upscaler, sane scales) */
 static volatile bool g_ul_on = false;    /* the slot-10 hook is in */
@@ -188,7 +190,7 @@ static void ul_slot10_hook(uint64_t self)
     uint32_t r = m & 0xfu;
     if (UL_4K_KEEP_IS_1080 && out4k && r == UL_KEEP)
         r = UL_1080; /* 4K: at most 1080 in (F4: 1440 in, the launch render) */
-    if (r != UL_KEEP && r <= UL_720 && mv_plausible(self) && UL_RENDER_BITS[r] <= g_ul_boot_s90)
+    if (r != UL_KEEP && r <= UL_1260 && mv_plausible(self) && UL_RENDER_BITS[r] <= g_ul_boot_s90)
         *(volatile uint32_t *)(uintptr_t)(self + 0x90) = UL_RENDER_BITS[r];
     if (out4k && mv_plausible(self)) /* the original stored the game's own 2/3: the post chain at the display's 3840 */
         *(volatile uint32_t *)(uintptr_t)(self + 0x94) = UL_POST_4K;
@@ -255,6 +257,12 @@ static void ul_apply_after(uint64_t a, uint64_t b)
 /* the wanted mode from the switches (the worker's switch cache) */
 static uint32_t ul_switch_mode(void)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* One fixed render/output pair for this session. No runtime scale stepping. */
+    const bool uhd = g_ul_out_ok && sw_on(UL_FLAG_OUT4K) &&
+                     __atomic_load_n(&g_f4q_4k_go, __ATOMIC_ACQUIRE);
+    return uhd ? ((uint32_t)UL_1260 | UL_OUT4K) : (uint32_t)UL_KEEP;
+#else
     uint32_t r = sw_on(UL_FLAG_720) ? UL_720 : sw_on(UL_FLAG_1080) ? UL_1080 : UL_KEEP;
 #if G6_FSR4_F4
     /* F4q: the staged route's own render (step 1 of 1440p -> 4K at a launch with no upscale step), and the 4K gate */
@@ -271,6 +279,7 @@ static uint32_t ul_switch_mode(void)
      * so the game's TAA has an upscale step (called only while the hook is in; OFF forces UL_KEEP in ul_poll) */
     const bool up1440 = g_ul_out_ok && !out4k && g_ul_boot_s94 != UL_POST_1440;
     return r | (out4k ? UL_OUT4K : 0u) | (up1440 ? UL_OUT1440 : 0u);
+#endif
 }
 
 /* slot 10 <- ptr, over the pointer expected there (the RELRO page lifted for the store); false: not written */
@@ -336,57 +345,10 @@ static void ul_hook_out(void)
 /* every launch starts native, as main: Upscaler OFF, output 1440p, the launch render, no hook. The switches are
  * cleared through the switch cache, so the menu shows OFF / 1440P too; the menu's thread (menu_install) and the
  * bring-up (ul_install) both call it, whichever comes first does it */
-static void ul_start_native(void)
-{
-    static int done = 0;
-    if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL))
-        return;
-#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    /* RevoFX V2.1 (A5): keep upscaler/resolution choices across restarts is LOCKED ON by default.
-     * Only the emergency WebUI flag /data/viceFx/ps5-fg-upscale-reset clears them back to defaults.
-     * On first boot enable FSR 4.1.2 Full + SKIP TAA + Texture detail AUTO. */
-    if (!sw_on("/data/viceFx/ps5-fg-revo-init-done") && !sw_on("/data/viceFx/ps5-fg-revo-noinit"))
-    {
-        sw_set(UL_FLAG_KEEP, true);
-        sw_set(UL_FLAG_TAA, true);
-        sw_set("/data/viceFx/ps5-fg-upscaler-fsr4full", true);
-        sw_set("/data/viceFx/ps5-fg-upscaler-fsr4", false);
-        sw_set("/data/viceFx/ps5-fg-fsr4-skip-taa", true);
-        sw_set("/data/viceFx/ps5-fg-lodbias-auto", true);
-        sw_set("/data/viceFx/ps5-fg-revo-init-done", true);
-        flog(UL_LOG, "upscale: RevoFX V2.1 first launch -> FSR 4.1.2 (FSR4 FULL), SKIP TAA locked ON, Keep ON, Texture detail AUTO\n");
-    }
-    const bool revo_keep = !sw_on("/data/viceFx/ps5-fg-upscale-reset");
-    sw_set(UL_FLAG_KEEP, revo_keep);
-    if (revo_keep)
-    {
-        flog(UL_LOG, "upscale: RevoFX Keep ON (locked): Upscaler %s, output %s, render %s from the last session\n",
-             sw_on(UL_FLAG_TAA) ? "GAME TAA" : "OFF", sw_on(UL_FLAG_OUT4K) ? "4K" : "1440p",
-             sw_on(UL_FLAG_720) ? "720" : sw_on(UL_FLAG_1080) ? "1080" : "as launched");
-        return;
-    }
-#endif
-    if (sw_on(UL_FLAG_KEEP)) /* Keep after restart: the picks stay; ul_poll takes them once the renderer is up */
-    {
-        flog(UL_LOG, "upscale: Keep after restart ON: Upscaler %s, output %s, render %s from the last session\n",
-             sw_on(UL_FLAG_TAA) ? "GAME TAA" : "OFF", sw_on(UL_FLAG_OUT4K) ? "4K" : "1440p",
-             sw_on(UL_FLAG_720) ? "720" : sw_on(UL_FLAG_1080) ? "1080" : "as launched");
-        return;
-    }
-    sw_set(UL_FLAG_TAA, false);
-    sw_set("/data/viceFx/ps5-fg-upscaler-fsr4", false); /* F4 (fsr4/fsr4_f4.inc): FSR4 rides on GAME TAA, off with it */
-    sw_set("/data/viceFx/ps5-fg-upscaler-fsr4full", false); /* F4c: FSR4 FULL too */
-    sw_set(UL_FLAG_OUT4K, false);
-    sw_set(UL_FLAG_1080, false);
-    sw_set(UL_FLAG_720, false);
-    flog(UL_LOG, "upscale: starts native each launch (Upscaler OFF, 1440p); Upscaling switches it live\n");
-}
-
 /* at bring-up, after mv_install_hook: can the slot-10 hook go in (the fallback upscaler only)? In only with GAME TAA,
  * live (ul_poll) */
 static void ul_install(void)
 {
-    ul_start_native();
     const uint64_t cur = *(volatile uint64_t *)(uintptr_t)UL_SLOT10;
     const uint64_t active = *(volatile uint64_t *)(uintptr_t)MV_ACTIVE_ADDR;
     if (cur != UL_SLOT10_ORIG || active != MV_OBJ_FALLBACK)

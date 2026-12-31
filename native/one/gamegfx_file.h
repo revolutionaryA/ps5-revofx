@@ -430,7 +430,7 @@ static inline int gg_parse(const char *buf, size_t n, struct ss_own *own, int ma
     return gg_parse_ex(buf, n, own, max_own, report, report_sz, 0);
 }
 
-/* the own choices a file holds (settings.inc's report, L14), -1: not used */
+/* the own choices a file holds, -1: not used */
 static inline int gg_count_own_ex(const char *buf, size_t n, unsigned flags) {
     struct ss_own own[SS3_NROWS];
     return gg_parse_ex(buf, n, own, SS3_NROWS, 0, 0, flags);

@@ -3546,8 +3546,13 @@ static bool f4_switch_room(int from, int to)
     const size_t room = lsfg_heap_room(&tail, &chunks);
     const size_t free_b = a_size > a_live ? a_size - a_live : 0;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    const bool ok = g_revo_cache_on ? true : ((free_b + ((size_t)64 << 20)) >= F4_SW_ARENA_NEED);
+    /* A cache directory alone says nothing about this chain. Require actual
+     * allocator capacity for a miss before retiring the working model. */
+    const size_t min_block = (size_t)1 << 20;
+    const size_t required = g_revo_cache_warm ? min_block : (size_t)16 << 20;
+    const bool ok = lsfg_heap_stack_ready() && free_b >= required && m_free >= min_block;
 #else
+    const size_t required = F4_SW_ARENA_NEED;
     const bool ok = free_b >= F4_SW_ARENA_NEED && m_free >= ((size_t)1 << 20);
 #endif
     if (ok)
@@ -3558,7 +3563,7 @@ static bool f4_switch_room(int from, int to)
     else
         F4L("chain %s -> %s: live switch REFUSED - compile arena %zu KiB free (largest %zu KiB), %zu KiB needed; %s "
             "stays. Restart the game with the other FSR4 picked\n",
-            f4_var_tab[from].name, f4_var_tab[to].name, free_b >> 10, m_free >> 10, F4_SW_ARENA_NEED >> 10,
+            f4_var_tab[from].name, f4_var_tab[to].name, free_b >> 10, m_free >> 10, required >> 10,
             f4_var_tab[from].name);
     return ok;
 }
@@ -6901,6 +6906,30 @@ static void f4_defer(VkDevice device, VmaAllocator allocator, uint32_t qf)
 #endif
 #endif
     rstat_start(); /* the overlay's DRAWS / GPU TIME: /data/viceFx/ps5-fg-norstat */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY && !G6_FSR4_FG
+    /* The frame-generation gate is compiled out. Only admit 4K with a reserved
+     * pool and both model variants, including after a failed pool allocation. */
+    unsigned models = 0;
+    for (int v = 0; v < F4_NVAR; ++v) {
+        const f4_variant &chain = f4_var_tab[v];
+        if (!g_f4.left_out[v] && chain.lw == 2240 && chain.lh == 1260 &&
+            chain.ow == 3840 && chain.oh == 2160 && (unsigned)chain.family < 2u)
+            models |= 1u << (unsigned)chain.family;
+    }
+    const bool can_4k = g_f4.pool != VK_NULL_HANDLE && models == 3u && !revo_2k_only;
+    __atomic_store_n(&g_f4q_4k_go, can_4k, __ATOMIC_RELEASE);
+    const rv_plan &plan = rv_active_plan;
+    const char *path = RV_ROOT "/ps5-framegen-logs/ps5-revo-display.txt";
+    const int report = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+    if (report >= 0) {
+        char line[192];
+        const int n = snprintf(line, sizeof(line),
+            "VideoOut=%u target=%u->%u highHz=%d conflict=%d pool4K=%d models=%u locale=%d\n",
+            rv_before, plan.render, plan.output, plan.high_refresh, plan.conflict, (int)can_4k, models, rv_game_language);
+        if (n > 0 && (size_t)n < sizeof(line)) (void)!write(report, line, (size_t)n);
+        close(report);
+    }
+#endif
     g_f4.deferred = true;
     pthread_attr_t attr;
     pthread_t th = {};
@@ -7202,7 +7231,7 @@ static void f4_film_poll(void)
     }
     if (want == failed || g_f4.film == VK_NULL_HANDLE)
         return; /* failed already, or FSR4's shared part (the tables' room) is not made yet */
-    char why[128] = "";
+    char why[192] = "";
     const wf_entry *en = nullptr;
     const int h = 1 - __atomic_load_n(&g_f4_film_half, __ATOMIC_ACQUIRE);
     const uint64_t t0 = tsc();
@@ -8416,6 +8445,7 @@ static void f4_tick(void)
             /* handoff 6.3: a live FSR4 <-> FSR4 FULL switch - only when the compile arena has room for the next chain */
             if (!f4_switch_room(g_f4.var, want))
             {
+                menu_note("MODEL NEEDS RESTART", "CURRENT MODEL KEPT", 4000);
                 g_f4.sw_keep = true;
                 __atomic_store_n(&g_f4_live_var, flag ? g_f4.var : -1, __ATOMIC_RELEASE);
                 if (flag && have)

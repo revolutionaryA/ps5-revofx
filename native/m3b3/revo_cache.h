@@ -11,6 +11,7 @@
 #pragma once
 
 #include <dirent.h>
+#include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -120,7 +121,8 @@ static inline int revo_cache_clear_dir(const char *dir, uint32_t *removed_out)
         return -1;
     DIR *dp = opendir(dir);
     if (!dp)
-        return 0;
+        return errno == ENOENT ? 0 : -1;
+    int failed = 0;
     uint32_t removed = 0u;
     struct dirent *ent;
     char path[512];
@@ -129,16 +131,22 @@ static inline int revo_cache_clear_dir(const char *dir, uint32_t *removed_out)
         if (!revo_cache_is_clearable_name(ent->d_name))
             continue;
         const int n = snprintf(path, sizeof(path), "%s/%s", dir, ent->d_name);
-        if (n <= 0 || (size_t)n >= sizeof(path))
+        if (n <= 0 || (size_t)n >= sizeof(path)) {
+            failed = 1;
             continue;
+        }
         struct stat st;
-        if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && unlink(path) == 0)
-            removed++;
+        if (lstat(path, &st) != 0) {
+            if (errno != ENOENT) failed = 1;
+        } else if (S_ISREG(st.st_mode)) {
+            if (unlink(path) == 0) removed++;
+            else if (errno != ENOENT) failed = 1;
+        }
     }
     closedir(dp);
     if (removed_out)
         *removed_out = removed;
-    return 0;
+    return failed ? -1 : 0;
 }
 
 static inline size_t revo_cache_arena_bytes(uint32_t cached_files, int cache_enabled)

@@ -41,18 +41,10 @@ static int gp_use_half_gpumem(void) {
     struct stat st;
     return stat("/data/viceFx/ps5-fg-patch-gpumem-1g", &st) != 0;
 }
-static int gp_use_2k_gpumem(void) {
-    struct stat st;
-    return gp_use_half_gpumem() && stat("/data/viceFx/ps5-fg-revo-2k-only", &st) == 0;
-}
-static int gp_revo_fixed30(void) {
-    struct stat st;
-    return stat("/data/viceFx/ps5-fg-revo-fixed30", &st) == 0;
-}
-static int gp_revo_vig_on(void) {
-    struct stat st;
-    return stat("/data/viceFx/ps5-fg-revo-vig-on", &st) == 0;
-}
+/* Output is read at VideoOut startup. Keep the launch allocation safe for either output. */
+static int gp_use_2k_gpumem(void) { return 0; }
+static int gp_revo_fixed30(void) { return launch_settings.values.v[RS_REVOHZ] == 2; }
+static int gp_revo_vig_on(void) { return launch_settings.values.v[RS_VIGNETTE]; }
 #endif
 
 #define GP_BASE 0x400000u /* the XML's addresses are the eboot's at its usual base */
@@ -167,6 +159,21 @@ static void gp_pssr_restore(pid_t pid, uintptr_t base) {
 }
 
 static int gp_on(const char *id) {
+#if REVO_QUALITY_ONLY
+    const uint8_t *v = launch_settings.values.v;
+    if (!strcmp(id, "noblur")) return !v[RS_BLUR];
+    if (!strcmp(id, "weather-off")) return !v[RS_WEATHER];
+    if (!strcmp(id, "weather-story") || !strcmp(id, "weather")) return 0;
+    if (!strcmp(id, "skipintro")) return v[RS_SKIPINTRO];
+    if (!strcmp(id, "fpscounter")) return v[RS_OVERLAY] == 3;
+    if (!strcmp(id, "novignette-off") || !strcmp(id, "nodarkedges-off")) return v[RS_VIGNETTE];
+    if (!strncmp(id, "fov-", 4)) {
+        char name[16];
+        snprintf(name, sizeof(name), "fov-%u", 70u + 10u * v[RS_FOV]);
+        return !strcmp(name, id);
+    }
+    if (!strcmp(id, "lightgfx") || !strcmp(id, "120hz") || !strncmp(id, "fps-", 4)) return 0;
+#endif
     char p[96];
     snprintf(p, sizeof(p), "/data/viceFx/ps5-fg-patch-%s", id);
     struct stat st;
@@ -305,6 +312,9 @@ static const struct gp_res_profile GP_RES_PROFILES[GP_RES_N] = {
  * multiple of 4 (31: 1984x1116, 32: 2048x1152). Returned as GP_RES_CUSTOM + NN; checked before the menu's rows. */
 #define GP_RES_CUSTOM 100
 static int gp_res_profile_want(void) {
+#if REVO_QUALITY_ONLY
+    return 0; /* Render and output are resolved together once VideoOut is ready. */
+#else
     struct stat st;
     for (int nn = 27; nn <= 40; nn++) {
         char p[96];
@@ -324,6 +334,7 @@ static int gp_res_profile_want(void) {
     if (stat("/data/viceFx/ps5-fg-profile-720", &st) == 0)
         return 5;
     return 0;
+#endif
 }
 static int gp_apply_res_site(pid_t pid, uintptr_t base, uint32_t was, const uint8_t *was_orig, const uint8_t *tail,
                              size_t len, uint32_t scale_bits, const char *label) {
@@ -482,7 +493,6 @@ static void up_write_lists(void) {
     up_write_list();
     up_write_vp_list(sz);
 }
-static void st_at_game_launch(void); /* settings.inc: a settings.txt edited while this payload waited for the launch */
 
 /* 0: the game's code is not readable yet (call again); 1: done (applied, skipped or nothing switched on); -1: not a game
  * build this payload knows (gb_pick said so) */

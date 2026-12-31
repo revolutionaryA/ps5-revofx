@@ -395,7 +395,11 @@ static void rp_bundle(const char *head, const char *switches_on) {
     rp_pick_logs();
 
     struct stat sst;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    const int have_settings = 0; /* Values are in report.txt, never bundle retired settings. */
+#else
     const int have_settings = lstat(settings, &sst) == 0 && S_ISREG(sst.st_mode) && (uint64_t)sst.st_size <= RP_MAX_FILE;
+#endif
     /* VI-Patch step 2: code memory's state file and the image the first stage read, both in RP_DIR */
     char codemem[200], stageimg[200];
     snprintf(codemem, sizeof(codemem), "%s/codemem.txt", RP_DIR);
@@ -443,8 +447,10 @@ static void rp_bundle(const char *head, const char *switches_on) {
         }
     if (skipped > shown || rp_unscanned)
         rp_add("  and %d more\n", skipped - shown + rp_unscanned);
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     if (!have_settings)
         rp_add("  settings.txt: not there\n");
+#endif
     snprintf(p, sizeof(p), "%s/ps5-fg-loader-prev.txt", RP_LOGS);
     rp_tail(p, "ps5-fg-loader-prev.txt (the loader log of the session before)");
     snprintf(p, sizeof(p), "%s/ps5-worker.txt", RP_LOGS);

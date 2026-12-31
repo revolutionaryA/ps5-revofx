@@ -43,6 +43,8 @@ struct revo_hitch {
     uint64_t sum_us;
     uint64_t last_tsc;
     uint64_t last_reset_epoch;
+    /* 250 us upper bounds through 128 ms. The final bin indicates overflow. */
+    uint32_t timings[514];
     uint32_t hist[5]; /* <=34ms, <=37.5ms, <=50ms, <=67ms, >67ms */
     uint32_t ring_head;
     uint32_t post_menu_skip;
@@ -100,6 +102,8 @@ static inline int revo_hitch_record(struct revo_hitch *h,
     }
 
     const uint32_t us = us64 > 0xffffffffull ? 0xffffffffu : (uint32_t)us64;
+    const uint32_t bucket = (us + 249u) / 250u;
+    h->timings[bucket > 512u ? 513u : bucket]++;
     h->gameplay_frames++;
     h->sum_us += us64;
     if (us64 > h->worst_us)
@@ -169,6 +173,17 @@ static inline void revo_hitch_flags_str(uint32_t flags, char *buf, size_t cap) {
         snprintf(buf, cap, "GPU");
 }
 
+static inline uint32_t revo_hitch_percentile(const struct revo_hitch *h, unsigned pct) {
+    if (!h->gameplay_frames || !pct || pct > 100) return 0;
+    const uint64_t rank = (h->gameplay_frames * pct + 99u) / 100u;
+    uint64_t scanned = 0;
+    for (uint32_t i = 0; i <= 512u; ++i) {
+        scanned += h->timings[i];
+        if (scanned >= rank) return i * 250u;
+    }
+    return UINT32_MAX;
+}
+
 static inline size_t revo_hitch_format(const struct revo_hitch *h, char *out, size_t cap) {
     if (cap == 0)
         return 0;
@@ -177,15 +192,23 @@ static inline size_t revo_hitch_format(const struct revo_hitch *h, char *out, si
     const unsigned long long avg_ms_f = (unsigned long long)((avg_us % 1000ull) / 100ull);
     const unsigned long long worst_i = (unsigned long long)(h->worst_us / 1000ull);
     const unsigned long long worst_f = (unsigned long long)((h->worst_us % 1000ull) / 100ull);
+    const uint32_t p95 = revo_hitch_percentile(h, 95), p99 = revo_hitch_percentile(h, 99);
+    const uint64_t fps = h->sum_us ? h->gameplay_frames * 100000000ull / h->sum_us : 0;
+    const uint64_t bad = h->gameplay_frames ? h->severe_hitches * 100000ull / h->gameplay_frames : 0;
     size_t pos = 0;
     int n = snprintf(
         out, cap,
         "revo_hitch: frames=%llu avg=%llu.%llums worst=%llu.%llums mild=%llu severe=%llu "
+        "fps=%llu.%02llu p95%s%u.%02ums p99%s%u.%02ums ge50=%llu.%03llu%% "
         "hist=[<=34:%u,<=37.5:%u,<=50:%u,<=67:%u,>67:%u]\n",
         (unsigned long long)h->gameplay_frames,
         avg_ms_i, avg_ms_f, worst_i, worst_f,
         (unsigned long long)h->mild_drops,
         (unsigned long long)h->severe_hitches,
+        (unsigned long long)(fps / 100), (unsigned long long)(fps % 100),
+        p95 == UINT32_MAX ? ">" : "<=", p95 == UINT32_MAX ? 128 : p95 / 1000, p95 == UINT32_MAX ? 0 : p95 % 1000 / 10,
+        p99 == UINT32_MAX ? ">" : "<=", p99 == UINT32_MAX ? 128 : p99 / 1000, p99 == UINT32_MAX ? 0 : p99 % 1000 / 10,
+        (unsigned long long)(bad / 1000), (unsigned long long)(bad % 1000),
         h->hist[0], h->hist[1], h->hist[2], h->hist[3], h->hist[4]);
     if (n <= 0)
         return 0;

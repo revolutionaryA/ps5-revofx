@@ -8,7 +8,7 @@
  * vp-ids.txt), the launch resolution (profile-balanced / -fast / -perf), their presets,
  * nopssr / keep-pssr, fsr3-fillfix / fsr3-nofillfix, the hdr / sdr overrides (README), testpad, and the files the launcher and the
  * payload keep there. prof-* is left alone too: a tester build (G6_PROF=0) does not read it.
- * Included by ps5fg.c in tester builds, after profiles.inc. FG_CLEANUP_ROOT exists for the host test
+ * Included by ps5fg.c in tester builds. FG_CLEANUP_ROOT exists for the host test
  * (native/one/tests/profiles_test.c). */
 #ifndef FG_CLEANUP_ROOT
 #define FG_CLEANUP_ROOT "/data/viceFx"
@@ -78,7 +78,7 @@ static void fg_cleanup(void) {
     gone[0] = left[0] = 0;
     for (int i = 0; i < n; i++) {
         char path[128];
-        snprintf(path, sizeof(path), FG_CLEANUP_ROOT "/%s", found[i]);
+        snprintf(path, sizeof(path), FG_CLEANUP_ROOT "/%.63s", found[i]);
         if (rmdir(path) == 0 || unlink(path) == 0)
             fg_cleanup_add(gone, sizeof(gone), &ng, found[i]);
         else

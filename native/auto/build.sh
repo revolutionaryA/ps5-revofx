@@ -28,7 +28,7 @@ if [ "${REVO_QUALITY_ONLY:-0}" = 1 ]; then
   AUTO_DEFS="-DREVO_QUALITY_ONLY=1"
 fi
 "$SDK/bin/prospero-clang" -Wall -Wextra -Werror -O2 $AUTO_DEFS -DPAYLOAD_ELF="\"$B/payload.elf\"" -o "$HERE/$OUT" \
-  "$HERE/ps5fg_auto.c" 2>&1 | grep -v 'no version information' || true
+  "$HERE/ps5fg_auto.c" 2>&1 | sed '/no version information/d'
 test -s "$HERE/$OUT" || { echo "BUILD FAILED: $OUT"; exit 1; }
 sha256_short() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -c1-8; }
 file_size() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }

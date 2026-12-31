@@ -7,8 +7,8 @@
  *
  * Endpoints:
  *   GET  /                       responsive bilingual CN/EN mobile UI (no external assets)
- *   GET  /api/state?k=PIN        live JSON status, switches, hitch & run summaries
- *   POST /api/set?k=PIN&sw=&v=   toggle an allowlisted /data/viceFx/ps5-fg-<sw> switch
+ *   GET  /api/state?k=PIN        live JSON status, settings, hitch & run summaries
+ *   POST /api/settings?k=PIN&id=&v=   change one setting or confirm reset
  *   GET  /api/log?k=PIN&f=<tag>  tail last <= 12 KiB of allowlisted log (hitch|run|fsr4|loader|auto)
  *   GET  /report.zip?k=PIN       stream <base_dir>/ps5-fg/report.zip in fixed 16 KiB chunks
  */
@@ -30,6 +30,7 @@
 #include <unistd.h>
 #include "../m3b3/revo_cache.h"
 #include "../m3b3/revo_vrr.h"
+#include "../m3b3/revo/store.h"
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
@@ -66,6 +67,8 @@ struct revo_web_client {
 };
 
 struct revo_web {
+    struct rv_record settings;
+    int save_error, conflict, game_language;
     int active;
     int listen_fd;
     int port;
@@ -80,113 +83,7 @@ struct revo_web {
     struct revo_web_client c[REVO_WEB_MAX_CLIENTS];
 };
 
-static const char *const k_revo_web_switches[] = {
-    /* Core upscaler & frame rate */
-    "antilag",
-    "revo-60hz",
-    "revo-fixed30",
-    "revo-2k-only",
-    "output-4k",
-    "render-1080",
-    "render-720",
-    /* Independent visual cleanup & patches */
-    "revo-vig-on",
-    "revo-ca-on",
-    "revo-grain-on",
-    "patch-noblur",
-    "patch-weather-off",
-    "patch-skipintro",
-    /* Emergency A5 overrides (hidden from in-game menu) */
-    "fsr4-run-taa",
-    "upscale-reset",
-    "stab-off",
-    "vkdbg",
-    "nocache",
-};
-#define REVO_WEB_NSWITCHES (sizeof(k_revo_web_switches) / sizeof(k_revo_web_switches[0]))
-
-static const char k_revo_web_html[] =
-    "<!doctype html><html lang=zh><head><meta charset=utf-8>"
-    "<meta name=viewport content='width=device-width,initial-scale=1'>"
-    "<title>RevoFX V2.4</title><style>"
-    ":root{color-scheme:dark;--bg:#0b0e16;--card:#141a28;--bd:#27324a;--tx:#e8edf7;--mu:#8e9bb6;--ac:#4cc9f0;--ok:#34d399;--er:#f87171}"
-    "*{box-sizing:border-box}body{margin:0;padding:12px;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--tx)}"
-    "h1{margin:0 0 8px;font-size:18px;letter-spacing:.4px}h2{margin:0 0 8px;font-size:13px;color:var(--mu);text-transform:uppercase}"
-    ".card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px;margin-bottom:12px}"
-    ".row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #1e273a}"
-    ".row:last-child{border:0}.pill{padding:4px 12px;border-radius:99px;border:1px solid var(--bd);background:#1b2336;color:var(--tx);font-weight:600;cursor:pointer}"
-    ".pill.on{background:#12382b;border-color:var(--ok);color:var(--ok)}"
-    ".tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}"
-    ".btn{padding:6px 10px;border-radius:8px;border:1px solid var(--bd);background:#1b2336;color:var(--tx);font-size:12px;cursor:pointer;text-decoration:none}"
-    ".btn.act{border-color:var(--ac);color:var(--ac)}"
-    "pre{margin:0;max-height:280px;overflow:auto;background:#090c13;padding:8px;border-radius:8px;font:11.5px/1.35 ui-monospace,monospace;white-space:pre-wrap;word-break:break-all}"
-    ".st{font-size:12px;color:var(--mu)}.ok{color:var(--ok)}.er{color:var(--er)}"
-    "input{width:110px;padding:5px 8px;border-radius:8px;border:1px solid var(--bd);background:#090c13;color:var(--tx)}"
-    "</style></head><body>"
-    "<h1>RevoFX V2.4 <span class=st id=st>...</span></h1>"
-    "<div class=card><h2>Status / 实时状态</h2>"
-    "<div id=pinbox style='display:none;margin-bottom:8px'>PIN: <input id=pin maxlength=6> <button class=btn onclick='savePin()'>OK</button></div>"
-    "<div class=st id=info>Loading...</div><pre id=sum style='margin-top:8px;max-height:130px'></pre>"
-    "<div style='margin-top:8px'><button class=btn onclick='clearCache()'>Clear Shader Cache / 清空缓存</button> <span class=st id=cmsg></span></div></div>"
-    "<div class=card><h2>Core / 核心超分与帧率</h2><div id=sw1></div></div>"
-    "<div class=card><h2>VRR / FreeSync (vrr-on.elf)</h2><div class=st id=vrrst style='margin-bottom:6px'>-</div><div id=swv></div></div>"
-    "<div class=card><h2>Visuals / 画面净化与补丁</h2><div id=sw2></div></div>"
-    "<div class=card><h2>Emergency / 高级应急 (A5)</h2><div id=sw3></div></div>"
-    "<div class=card><h2>Logs / 实时日志</h2><div class=tabs id=tabs></div>"
-    "<div style='display:flex;gap:8px;margin-bottom:8px'>"
-    "<button class=btn onclick='loadLog(cur)'>Refresh / 刷新</button>"
-    "<a class=btn id=dl href='#'>report.zip</a></div><pre id=log>-</pre></div>"
-    "<script>"
-    "const G1=[['antilag','Anti-Lag (低延迟)'],['revo-60hz','Force 60Hz (强制60Hz, 默认启动自动120Hz)'],"
-    "['revo-fixed30','Fixed 30 ALL (全30帧)'],['revo-2k-only','2K-Only VRAM (仅2K显存)'],"
-    "['output-4k','Output 4K (输出4K)'],['render-1080','Render 1080P (渲染1080P)'],['render-720','Render 720P (渲染720P)']];"
-    "const GV=[['lfc-even','LFC Even Cadence (防闪烁/OLED推荐)'],['lfc-off','Disable LFC (仅保留FreeSync, 关LFC)']];"
-    "const G2=[['revo-vig-on','保留原版暗角 (默认关)'],['revo-ca-on','保留原版色差 (默认关)'],"
-    "['revo-grain-on','保留原版胶片颗粒 (默认关)'],['patch-noblur','关闭动态模糊 (默认开)'],"
-    "['patch-weather-off','关闭动态天气 (默认开)'],['patch-skipintro','跳过片头']];"
-    "const G3=[['fsr4-run-taa','应急: 不跳过原生 TAA'],['upscale-reset','应急: 重启重置超分'],['stab-off','关闭原生暂停设置页'],['vkdbg','应急: 开启驱动 ISA 调试日志'],['nocache','应急: 禁用 Shader 磁盘缓存']];"
-    "const LOGS=['hitch','vrr','cache','budget','run','fsr4','loader','auto'];let cur='hitch';"
-    "let K=new URLSearchParams(location.search).get('k')||localStorage.getItem('rk')||'';"
-    "if(K)localStorage.setItem('rk',K);"
-    "function savePin(){K=document.getElementById('pin').value.trim();localStorage.setItem('rk',K);refresh();}"
-    "function fillGrp(elId,list,d){const el=document.getElementById(elId);el.innerHTML='';"
-    "list.forEach(([id,lbl])=>{const on=!!(d.switches&&d.switches[id]);"
-    "const row=document.createElement('div');row.className='row';"
-    "const sp=document.createElement('span');sp.textContent=lbl;"
-    "const bt=document.createElement('button');bt.className='pill'+(on?' on':'');bt.textContent=on?'ON':'OFF';"
-    "bt.onclick=()=>setSw(id,on?0:1);row.append(sp,bt);el.append(row);});}"
-    "function fillVrr(d){const el=document.getElementById('swv');el.innerHTML='';"
-    "document.getElementById('vrrst').textContent=d.vrr||'vrr: absent';"
-    "const m={'lfc-even':!!d.vrr_even,'lfc-off':!!d.vrr_off};"
-    "GV.forEach(([id,lbl])=>{const on=!!m[id];"
-    "const row=document.createElement('div');row.className='row';"
-    "const sp=document.createElement('span');sp.textContent=lbl;"
-    "const bt=document.createElement('button');bt.className='pill'+(on?' on':'');bt.textContent=on?'ON':'OFF';"
-    "bt.onclick=()=>setVrr(id,on?0:1);row.append(sp,bt);el.append(row);});}"
-    "async function setVrr(id,v){await fetch('/api/vrr?k='+encodeURIComponent(K)+'&sw='+id+'&v='+v,{method:'POST'});refresh();}"
-    "async function refresh(){"
-    "try{const r=await fetch('/api/state?k='+encodeURIComponent(K));"
-    "if(r.status===401||r.status===429){document.getElementById('pinbox').style.display='block';"
-    "document.getElementById('st').textContent=r.status===429?'LOCKED (60s)':'PIN?';return;}"
-    "document.getElementById('pinbox').style.display='none';"
-    "const d=await r.json();"
-    "document.getElementById('st').innerHTML=d.game_running?'<span class=ok>IN GAME</span>':'IDLE';"
-    "document.getElementById('info').textContent='Health: '+(d.healthy?'OK (>=300f)':'Pending')+' · Port '+d.port;"
-    "document.getElementById('sum').textContent=(d.vrr||'vrr: pending')+'\\n'+(d.cache||'cache: pending')+'\\n'+(d.budget||'budget: pending')+'\\n'+(d.hitch||'no hitch log')+'\\n'+(d.run||'no run log');"
-    "fillGrp('sw1',G1,d);fillVrr(d);fillGrp('sw2',G2,d);fillGrp('sw3',G3,d);"
-    "document.getElementById('dl').href='/report.zip?k='+encodeURIComponent(K);"
-    "}catch(e){document.getElementById('st').textContent='OFFLINE';}}"
-    "async function clearCache(){if(!confirm('清空 Shader 缓存？下次启动会重新编译一次。'))return;"
-    "const r=await fetch('/api/cache-clear?k='+encodeURIComponent(K),{method:'POST'});"
-    "const j=r.ok?await r.json():null;document.getElementById('cmsg').textContent=j?('Cleared '+j.cleared+' files'):('HTTP '+r.status);refresh();}"
-    "async function setSw(id,v){await fetch('/api/set?k='+encodeURIComponent(K)+'&sw='+id+'&v='+v,{method:'POST'});refresh();}"
-    "async function loadLog(f){cur=f;document.querySelectorAll('#tabs .btn').forEach(b=>b.classList.toggle('act',b.dataset.f===f));"
-    "const r=await fetch('/api/log?k='+encodeURIComponent(K)+'&f='+f);"
-    "document.getElementById('log').textContent=r.ok?await r.text():('HTTP '+r.status);}"
-    "const tb=document.getElementById('tabs');LOGS.forEach(f=>{const b=document.createElement('button');"
-    "b.className='btn'+(f===cur?' act':'');b.dataset.f=f;b.textContent=f;b.onclick=()=>loadLog(f);tb.append(b);});"
-    "refresh();loadLog(cur);setInterval(refresh,3000);"
-    "</script></body></html>";
+#include "settings_page.h"
 
 static inline int64_t revo_web_now_ms(void) {
     struct timespec ts;
@@ -322,6 +219,9 @@ static inline int revo_web_init(struct revo_web *w, const char *base_dir, int po
     memset(w, 0, sizeof(*w));
     w->listen_fd = -1;
     w->port = port;
+    w->settings = rv_initial();
+    const int loaded = rv_read(base_dir, RV_CONFIG, &w->settings);
+    w->save_error = loaded < 0 || (!loaded && !rv_publish(base_dir, RV_CONFIG, w->settings));
     snprintf(w->base_dir, sizeof(w->base_dir), "%s", base_dir);
     snprintf(w->vrr_dir, sizeof(w->vrr_dir), "%s", REVO_VRR_DIR);
     snprintf(w->vrr_log, sizeof(w->vrr_log), "%s", REVO_VRR_LOG);
@@ -381,6 +281,7 @@ static inline int revo_web_query_get(const char *query, const char *name, char *
                 out[len] = v[len];
                 len++;
             }
+            if (v[len] && v[len] != '&') return 0;
             out[len] = '\0';
             return 1;
         }
@@ -466,9 +367,18 @@ static inline void revo_web_prep_reply(struct revo_web_client *cl, int code, con
     cl->head_len = n > 0 ? (size_t)n : 0;
 }
 
+#include "settings_api.h"
 static inline void revo_web_build_state(struct revo_web *w, struct revo_web_client *cl,
                                         int game_running, int healthy, int64_t now) {
+    char display[192] = "", safe_display[384];
     char p[256], hraw[384], rraw[384], braw[256], craw[256], vraw[256], hesc[512], resc[512], besc[384], cesc[384], vesc[384];
+    if (game_running) {
+        snprintf(p, sizeof(p), "%s/ps5-framegen-logs/ps5-revo-display.txt", w->base_dir);
+        revo_web_read_first_line(p, display, sizeof(display));
+    }
+    w->conflict = strstr(display, " conflict=1 ") != NULL;
+    w->game_language = strstr(display, " locale=2") ? RV_EN : RV_FOLLOW;
+    revo_web_json_esc(display, safe_display, sizeof(safe_display));
     struct revo_vrr_status vst;
     memset(&vst, 0, sizeof(vst));
     (void)revo_vrr_probe(w->vrr_dir, &vst);
@@ -509,32 +419,14 @@ static inline void revo_web_build_state(struct revo_web *w, struct revo_web_clie
 
     size_t pos = 0;
     int n = snprintf(cl->body, sizeof(cl->body),
-                     "{\"game_running\":%d,\"healthy\":%d,\"port\":%d,"
+                     "{\"game_running\":%d,\"healthy\":%d,\"port\":%d,\"display\":\"%s\","
                      "\"vrr\":\"%s\",\"vrr_active\":%d,\"vrr_even\":%d,\"vrr_off\":%d,"
-                     "\"cache\":\"%s\",\"budget\":\"%s\",\"hitch\":\"%s\",\"run\":\"%s\",\"switches\":{",
-                     game_running ? 1 : 0, healthy ? 1 : 0, w->port,
+                     "\"cache\":\"%s\",\"budget\":\"%s\",\"hitch\":\"%s\",\"run\":\"%s\",",
+                     game_running ? 1 : 0, healthy ? 1 : 0, w->port, safe_display,
                      vesc, vst.lfc_active ? 1 : 0, vst.lfc_even ? 1 : 0, vst.lfc_off ? 1 : 0,
                      cesc, besc, hesc, resc);
     pos = n > 0 ? (size_t)n : 0;
-    for (size_t i = 0; i < REVO_WEB_NSWITCHES && pos + 64 < sizeof(cl->body); i++) {
-        snprintf(p, sizeof(p), "%s/ps5-fg-%s", w->base_dir, k_revo_web_switches[i]);
-        n = snprintf(cl->body + pos, sizeof(cl->body) - pos, "%s\"%s\":%d",
-                     i ? "," : "", k_revo_web_switches[i], revo_web_exists(p) ? 1 : 0);
-        if (n > 0)
-            pos += (size_t)n;
-    }
-    n = snprintf(cl->body + pos, sizeof(cl->body) - pos, "}}\n");
-    if (n > 0)
-        pos += (size_t)n;
-    revo_web_prep_reply(cl, 200, "OK", "application/json; charset=utf-8", cl->body, pos, now);
-}
-
-static inline int revo_web_switch_allowed(const char *sw) {
-    for (size_t i = 0; i < REVO_WEB_NSWITCHES; i++) {
-        if (strcmp(sw, k_revo_web_switches[i]) == 0)
-            return 1;
-    }
-    return 0;
+    rv_web_catalog(w, cl, pos, now);
 }
 
 static inline const char *revo_web_log_file(const char *tag) {
@@ -590,49 +482,32 @@ static inline void revo_web_handle_request(struct revo_web *w, struct revo_web_c
     }
 
     if (strcmp(method, "POST") == 0 && strcmp(target, "/api/cache-clear") == 0) {
+        if (game_running) {
+            revo_web_prep_reply(cl, 409, "Conflict", "text/plain", "busy", 4, now);
+            return;
+        }
         char cdir[256], clog[256];
         uint32_t removed = 0u;
         snprintf(cdir, sizeof(cdir), "%s/ps5-shader-cache", w->base_dir);
         snprintf(clog, sizeof(clog), "%s/ps5-framegen-logs/ps5-revo-cache.txt", w->base_dir);
-        (void)revo_cache_clear_dir(cdir, &removed);
+        if (revo_cache_clear_dir(cdir, &removed) != 0) {
+            revo_web_prep_reply(cl, 503, "Service Unavailable", "text/plain", "cache error", 11, now);
+            return;
+        }
         (void)unlink(clog);
         const int bn = snprintf(cl->body, sizeof(cl->body), "{\"ok\":1,\"cleared\":%u}\n", (unsigned)removed);
         revo_web_prep_reply(cl, 200, "OK", "application/json; charset=utf-8", cl->body, bn > 0 ? (size_t)bn : 0u, now);
         return;
     }
 
-    if (strcmp(method, "POST") == 0 && strcmp(target, "/api/set") == 0) {
-        char sw[64], vs[8];
-        if (!revo_web_query_get(query, "sw", sw, sizeof(sw)) ||
-            !revo_web_query_get(query, "v", vs, sizeof(vs)) ||
-            !revo_web_switch_allowed(sw) ||
-            (strcmp(vs, "0") != 0 && strcmp(vs, "1") != 0)) {
-            revo_web_prep_reply(cl, 400, "Bad Request", "text/plain", "invalid switch\n", 15, now);
-            return;
-        }
-        char p[256];
-        snprintf(p, sizeof(p), "%s/ps5-fg-%s", w->base_dir, sw);
-        if (vs[0] == '1') {
-            (void)mkdir(p, 0777);
-        } else {
-            if (rmdir(p) != 0)
-                (void)unlink(p);
-        }
-        revo_web_build_state(w, cl, game_running, healthy, now);
-        return;
-    }
-
-    if (strcmp(method, "POST") == 0 && strcmp(target, "/api/vrr") == 0) {
-        char sw[64], vs[8];
-        if (!revo_web_query_get(query, "sw", sw, sizeof(sw)) ||
-            !revo_web_query_get(query, "v", vs, sizeof(vs)) ||
-            !revo_vrr_flag_allowed(sw) ||
-            (strcmp(vs, "0") != 0 && strcmp(vs, "1") != 0)) {
-            revo_web_prep_reply(cl, 400, "Bad Request", "text/plain", "invalid vrr flag\n", 17, now);
-            return;
-        }
-        (void)revo_vrr_set_flag(w->vrr_dir, sw, vs[0] == '1');
-        revo_web_build_state(w, cl, game_running, healthy, now);
+    if (strcmp(method, "POST") == 0 && strcmp(target, "/api/settings") == 0) {
+        int result = rv_web_write(w, query);
+        if (result == 400)
+            revo_web_prep_reply(cl, 400, "Bad Request", "text/plain", "invalid setting", 15, now);
+        else if (result != 200)
+            revo_web_prep_reply(cl, 503, "Service Unavailable", "text/plain", "save failed", 11, now);
+        else
+            revo_web_build_state(w, cl, game_running, healthy, now);
         return;
     }
 

@@ -57,9 +57,9 @@ static void revo_quiet_poll(uint64_t now)
 static void lk_read_revo_visuals(lk_vals &v)
 {
     v = lk_defaults();
-    const bool vig_on = flag_on(REVO_SW_VIG_ON);
-    const bool ca_on = flag_on(REVO_SW_CA_ON);
-    const bool grain_on = flag_on(REVO_SW_GRAIN_ON);
+    const bool vig_on = rv_live(RS_VIGNETTE);
+    const bool ca_on = rv_live(RS_CA);
+    const bool grain_on = rv_live(RS_GRAIN);
     revo_visual_flags_to_lk(vig_on, ca_on, grain_on, &v.gvig, &v.glens, &v.ggrain);
 }
 static int lk_view_val(int row) { (void)row; return 0; }
@@ -86,29 +86,10 @@ static void lk_load(void)
     (void)lk_publish_table(t);
     g_lk = v;
     g_lk_ps.state = lk_state(false, false, false, lk_is_stock(v));
-    lk_save(v);
-    flog(LK_LOG, "RevoFX V2.3 visuals: thunk %p, shared %p%s; hook %s; vig=%s ca=%s grain=%s (%u entries)\n",
+    flog(LK_LOG, "RevoFX V3.1 visuals: thunk %p, shared %p%s; hook %s; vig=%s ca=%s grain=%s (%u entries)\n",
          (void *)&lk_thunk, (void *)&g_lk_shared, thunk_ok ? "" : " (NOT written)",
          need_hook ? "ON (live Timecycle)" : "OFF (all game original)",
          v.gvig ? "GAME" : "OFF", v.glens ? "GAME" : "OFF", v.ggrain ? "GAME" : "OFF", entries);
-}
-
-static void lk_save(const lk_vals &v)
-{
-    char line[LK_LINE_MAX];
-    if (lk_format(line, sizeof(line), v) <= 0)
-        return;
-    flag_set(LK_SW, !lk_is_stock(v));
-    if (strcmp(line, g_lk_saved) != 0)
-    {
-        const int fd = open(LK_TXT_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0777);
-        if (fd >= 0)
-        {
-            (void)!write(fd, line, strlen(line));
-            close(fd);
-            snprintf(g_lk_saved, sizeof(g_lk_saved), "%s", line);
-        }
-    }
 }
 
 static void lk_poll(void)
@@ -129,7 +110,6 @@ static void lk_poll(void)
     {
         g_lk_rev_done = rev;
         g_lk_table_due = true;
-        g_lk_save_tsc = now ? now : 1;
         flog(LK_LOG, "RevoFX V2.1 visuals live: vig=%s ca=%s grain=%s\n",
              sw_v.gvig ? "GAME" : "OFF", sw_v.glens ? "GAME" : "OFF", sw_v.ggrain ? "GAME" : "OFF");
     }
@@ -138,11 +118,6 @@ static void lk_poll(void)
         lk_table t;
         (void)lk_build_table(sw_v, t);
         g_lk_table_due = !lk_publish_table(t);
-    }
-    if (g_lk_save_tsc && TSC_NS(g_lk_save_tsc, now) >= 500000000ull)
-    {
-        g_lk_save_tsc = 0;
-        lk_save(sw_v);
     }
     bool tick_in = false;
     const bool ticking = lk_tick_health(now, &tick_in);

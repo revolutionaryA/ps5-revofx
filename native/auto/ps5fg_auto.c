@@ -288,12 +288,17 @@ static void check_stop(void) {
 static struct revo_web g_web;
 static int g_web_game_running = 0;
 static int g_web_healthy = 0;
+static int g_collect_stats;
 
 static void nap(unsigned s) {
     const unsigned total_ms = s * 1000u;
     unsigned elapsed = 0;
     while (elapsed < total_ms) {
         const unsigned step = (total_ms - elapsed) > 250u ? 250u : (total_ms - elapsed);
+        const int result = rv_service(g_web.base_dir, &g_web.settings);
+        if (result) g_web.save_error = result < 0;
+        const int overlay = g_web.settings.values.v[RS_OVERLAY];
+        __atomic_store_n(&g_collect_stats, overlay == 1 || overlay == 2, __ATOMIC_RELEASE);
         revo_web_wait_ms(&g_web, step, g_web_game_running, g_web_healthy);
         elapsed += step;
         check_stop();
@@ -317,7 +322,7 @@ static void *sensors_thread(void *arg) {
                 logf_("%s", fmsg);
         }
 #endif
-        if (!sensors_wanted() || find_game() <= 0) {
+        if (!__atomic_load_n(&g_collect_stats, __ATOMIC_ACQUIRE) || find_game() <= 0) {
             sensors_reset();
             continue;
         }
@@ -329,10 +334,8 @@ static void *sensors_thread(void *arg) {
     return NULL;
 }
 
-#include "../one/vfx_move.inc" /* 12-21: every ViceFX file in /data/viceFx (shared with the one payload) */
 
 int main(void) {
-    vfx_move_start(find_game() > 0, "auto"); /* first: the guard, locks and switches it reads are in /data/viceFx now */
     (void)mkdir("/data/viceFx", 0777); (void)mkdir("/data/viceFx/ps5-framegen-logs", 0777); /* every log goes here */
     proc_set_name(AUTO_PROC_NAME); /* listed (and endable) in a payload manager; how a newer launcher finds this one */
     signal(SIGPIPE, SIG_IGN); /* the sender of this payload may disconnect at any time */
@@ -351,8 +354,8 @@ int main(void) {
     }
     const int web_rc = revo_web_init(&g_web, "/data/viceFx", REVO_WEB_PORT);
     if (web_rc == 1)
-        logf_("RevoFX WebUI active on port %d (%s/?k=%s; info in /data/viceFx/revo-web.txt)\n",
-              g_web.port, g_web.addr[0] ? g_web.addr : "<ps5-ip>:6160", g_web.key);
+        logf_("RevoFX WebUI active on port %d (%s; info in /data/viceFx/revo-web.txt)\n",
+              g_web.port, g_web.addr[0] ? g_web.addr : "<ps5-ip>:6160");
     else if (web_rc == 0)
         logf_("RevoFX WebUI disabled (/data/viceFx/ps5-fg-web-off)\n");
     else
@@ -366,11 +369,11 @@ int main(void) {
         char nmsg[256];
         if (g_web.active && g_web.addr[0])
             snprintf(nmsg, sizeof(nmsg),
-                     "RevoFX V2.3 ready%s.\nWebUI: http://%s/?k=%s",
+                     "RevoFX V3.1 ready%s.\nWebUI: http://%s/?k=%s",
                      was_off ? " (Auto-launch ON again)" : "", g_web.addr, g_web.key);
         else
             snprintf(nmsg, sizeof(nmsg),
-                     "RevoFX V2.3 ready%s.\nLaunch GTA VI whenever you like.",
+                     "RevoFX V3.1 ready%s.\nLaunch GTA VI whenever you like.",
                      was_off ? " (Auto-launch ON again)" : "");
         notify(nmsg);
     }
@@ -383,8 +386,10 @@ int main(void) {
         if (find_game() > 0) {
             logf_("cycle %u: the game is running - waiting for it to close (frame generation arms with the game closed)\n",
                   cycle);
+            g_web_game_running = 1;
             while (find_game() > 0)
                 nap(2);
+            g_web_game_running = 0;
             nap(2);
         }
         if (exists(NOAUTO)) {
@@ -394,8 +399,10 @@ int main(void) {
             while ((pid = find_game()) <= 0)
                 nap(2);
             notify("Frame generation: Auto-launch is OFF (menu).\nSend the auto-launcher again to turn it back on.");
+            g_web_game_running = 1;
             while (find_game() == pid)
                 nap(2);
+            g_web_game_running = 0;
             continue;
         }
         if (exists(GUARD)) {
@@ -407,10 +414,14 @@ int main(void) {
             pid_t pid = 0;
             while ((pid = find_game()) <= 0)
                 nap(2);
+            g_web_game_running = 1;
             while (find_game() == pid)
                 nap(2);
+            g_web_game_running = 0;
             continue;
         }
+        (void)unlink(RV_ROOT "/ps5-framegen-logs/ps5-revo-display.txt");
+        (void)unlink(RV_ROOT "/ps5-framegen-logs/ps5-revo-vrr.txt");
         (void)unlink(RUN_LOG); /* this session's counters only */
         const pid_t armed = lock_owner(ARMED_LOCK, NULL);
         if (armed > 0 && armed != getpid()) {

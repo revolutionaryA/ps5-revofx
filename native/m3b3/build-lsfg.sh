@@ -38,34 +38,34 @@ fi
 
 if [ "$REVO_STRIP_LSFG" = 1 ]; then
   echo "=== RevoFX: stripping 13 unused LSFG sources (compiling lsfg_stub.cpp) ==="
-  sh "$CC" $CFLAGS -c "$HERE/lsfg_stub.cpp" -o "$O/lsfg_stub.o" 2>&1 | grep -v 'no version' || true
+  sh "$CC" $CFLAGS -c "$HERE/lsfg_stub.cpp" -o "$O/lsfg_stub.o" 2>&1 | sed '/no version/d'
   LSFG_OBJS=("$O/lsfg_stub.o")
 else
   echo "=== compile LSFG sources ==="
   LSFG_OBJS=()
   for f in lossless_dll lsfg_alpha lsfg_backend lsfg_beta lsfg_chain lsfg_common lsfg_delta lsfg_gamma \
            lsfg_generate lsfg_mipmaps lsfg_shaders lsfg_translate lsfg_vk; do
-    sh "$CC" $CFLAGS -c "$LSFG_DIR/$f.cpp" -o "$O/$f.o" 2>&1 | grep -v 'no version' || true
+    sh "$CC" $CFLAGS -c "$LSFG_DIR/$f.cpp" -o "$O/$f.o" 2>&1 | sed '/no version/d'
     LSFG_OBJS+=("$O/$f.o")
   done
 fi
 
 echo "=== compile VKLoader + VMA ==="
-sh "$CC" $CFLAGS -c "$HERE/vkloader/VKLoader.cpp" -o "$O/VKLoader.o" 2>&1 | grep -v 'no version' || true
-sh "$CC" $CFLAGS -c "$HERE/vkloader/vk_mem_alloc.cpp" -o "$O/vk_mem_alloc.o" 2>&1 | grep -v 'no version' || true
+sh "$CC" $CFLAGS -c "$HERE/vkloader/VKLoader.cpp" -o "$O/VKLoader.o" 2>&1 | sed '/no version/d'
+sh "$CC" $CFLAGS -c "$HERE/vkloader/vk_mem_alloc.cpp" -o "$O/vk_mem_alloc.o" 2>&1 | sed '/no version/d'
 
 echo "=== compile the module ==="
-sh "$CC" $CFLAGS -c "$HERE/lsfg_test.cpp" -o "$O/lsfg_test.o" 2>&1 | grep -v 'no version' || true
+sh "$CC" $CFLAGS -c "$HERE/lsfg_test.cpp" -o "$O/lsfg_test.o" 2>&1 | sed '/no version/d'
 
 echo "=== compile the allocator override (large allocs -> direct memory) ==="
-sh "$CC" $CFLAGS -c "$HERE/heap.cpp" -o "$O/heap.o" 2>&1 | grep -v 'no version' || true
+sh "$CC" $CFLAGS -c "$HERE/heap.cpp" -o "$O/heap.o" 2>&1 | sed '/no version/d'
 
 echo "=== compile the process-global emutls replacement (per-thread pthread keys are broken in the title) ==="
-sh "$CC" $CFLAGS -c "$HERE/emutls_simple.cpp" -o "$O/emutls_simple.o" 2>&1 | grep -v 'no version' || true
+sh "$CC" $CFLAGS -c "$HERE/emutls_simple.cpp" -o "$O/emutls_simple.o" 2>&1 | sed '/no version/d'
 
 echo "=== compile app_crt + app_cpp_runtime (full C++ runtime init) ==="
-sh "$CC" $CFLAGS -c "$NAT/tooling/native/app_crt.cpp" -o "$O/app_crt.o" 2>&1 | grep -v 'no version' || true
-sh "$CC" $CFLAGS -c "$NAT/tooling/native/app_cpp_runtime.cpp" -o "$O/app_cpp_runtime.o" 2>&1 | grep -v 'no version' || true
+sh "$CC" $CFLAGS -c "$NAT/tooling/native/app_crt.cpp" -o "$O/app_crt.o" 2>&1 | sed '/no version/d'
+sh "$CC" $CFLAGS -c "$NAT/tooling/native/app_cpp_runtime.cpp" -o "$O/app_cpp_runtime.o" 2>&1 | sed '/no version/d'
 
 echo "=== pie link ==="
 # the driver's vkGetInstanceProcAddr (a function) collides with our VKLoader's function pointer of the same name;

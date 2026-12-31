@@ -1,11 +1,10 @@
-/* revo_stab.inc - RevoFX V2.2 unified native "REVO-FX" tab in GTA VI Pause -> Settings.
+/* revo_stab.inc - RevoFX V3.1 unified native "REVO-FX" tab in GTA VI Pause -> Settings.
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Included by loop_label_inline.inc right after menu.inc when REVO_QUALITY_ONLY=1.
  * Reuses the 4 already 01.003.001-verified hook sites in native/one/stab_rows.h & stabhook.inc:
  *   text (0x1f6b348), visit (0x52c0010), collect (0x52bee60), tab (0x51d207e / 0x51d210f).
- * ON by default in V2.2; opt out via /data/viceFx/ps5-fg-stab-off (or WebUI :6160).
- * Zero file I/O, zero malloc, zero locks on game threads.
+ * Disk operations run on the housekeeping thread. The page only locks in-memory picks.
  */
 #include "revo_stab.h"
 #include "stab_rows.h"
@@ -202,65 +201,35 @@ __asm__(".text\n"
 /* ---- Bidirectional sync helpers (under mpad_lock) ---- */
 static void rstab_read_picks(int p[REVO_STAB_NROWS])
 {
-    p[RS_UPSCALER] = g_ival[IT_UPSCALER];
-    p[RS_OUTPUT] = g_out_pick;
-    p[RS_RENDER] = g_render_size;
-    p[RS_LODBIAS] = g_ival[IT_LODBIAS];
-    p[RS_RCAS] = g_ival[IT_RCAS];
-    p[RS_REVO2K] = g_ival[IT_REVO2K];
-    p[RS_REVOHZ] = g_ival[IT_REVOHZ];
-    p[RS_ANTILAG] = g_ival[IT_ANTILAG];
-    p[RS_VIGNETTE] = g_ival[IT_VIGNETTE];
-    p[RS_CA] = g_ival[IT_CA];
-    p[RS_GRAIN] = g_ival[IT_GRAIN];
-    p[RS_BLUR] = g_ival[IT_BLUR];
-    p[RS_WEATHER] = g_ival[IT_WEATHER];
-    p[RS_FOV] = g_ival[IT_FOV];
-    p[RS_OVERLAY] = g_ival[IT_OVERLAY];
-}
-
-static void rstab_apply_picks(const int p[REVO_STAB_NROWS], uint32_t mask)
-{
-    if (!mask)
-        return;
-    if (mask & (1u << RS_UPSCALER)) g_ival[IT_UPSCALER] = p[RS_UPSCALER];
-    if (mask & (1u << RS_OUTPUT))   g_out_pick = p[RS_OUTPUT];
-    if (mask & (1u << RS_RENDER))   g_render_size = p[RS_RENDER];
-    if (mask & (1u << RS_LODBIAS))  g_ival[IT_LODBIAS] = p[RS_LODBIAS];
-    if (mask & (1u << RS_RCAS))     g_ival[IT_RCAS] = p[RS_RCAS];
-    if (mask & (1u << RS_REVO2K))   g_ival[IT_REVO2K] = p[RS_REVO2K];
-    if (mask & (1u << RS_REVOHZ))   g_ival[IT_REVOHZ] = p[RS_REVOHZ];
-    if (mask & (1u << RS_ANTILAG))  g_ival[IT_ANTILAG] = p[RS_ANTILAG];
-    if (mask & (1u << RS_VIGNETTE)) g_ival[IT_VIGNETTE] = p[RS_VIGNETTE];
-    if (mask & (1u << RS_CA))       g_ival[IT_CA] = p[RS_CA];
-    if (mask & (1u << RS_GRAIN))    g_ival[IT_GRAIN] = p[RS_GRAIN];
-    if (mask & (1u << RS_BLUR))     g_ival[IT_BLUR] = p[RS_BLUR];
-    if (mask & (1u << RS_WEATHER))  g_ival[IT_WEATHER] = p[RS_WEATHER];
-    if (mask & (1u << RS_FOV))      g_ival[IT_FOV] = p[RS_FOV];
-    if (mask & (1u << RS_OVERLAY))  g_ival[IT_OVERLAY] = p[RS_OVERLAY];
-    if (mask & ((1u << RS_VIGNETTE) | (1u << RS_CA) | (1u << RS_GRAIN)))
-    {
-        revo_visual_flags_to_lk(g_ival[IT_VIGNETTE] == 1, g_ival[IT_CA] == 1, g_ival[IT_GRAIN] == 1,
-                                &g_lk.gvig, &g_lk.glens, &g_lk.ggrain);
-        __atomic_add_fetch(&g_lk_rev, 1u, __ATOMIC_RELEASE);
-    }
-    g_menu_values++;
-    menu_refresh();
+    for (int i = 0; i < RS_RESET; ++i) p[i] = rv_requested.v[i];
+    p[RS_RESET] = 0;
 }
 
 static void rstab_sync_now(void)
 {
+    static uint64_t armed;
     mpad_lock();
     int picks[REVO_STAB_NROWS];
     rstab_read_picks(picks);
-    const uint32_t ch = revo_stab_sync_step(g_rstab, picks);
-    rstab_apply_picks(picks, ch);
+    const uint64_t now = tsc();
+    if (armed && TSC_NS(armed, now) >= 5000000000ull) armed = 0;
+    picks[RS_RESET] = armed ? 1 : 0;
+    uint32_t changed = revo_stab_sync_step(g_rstab, picks);
+    if (changed & (1u << RS_RESET)) {
+        if (armed && picks[RS_RESET] == 2) {
+            rv_requested = rv_defaults();
+            rv_dirty = RV_FIELDS;
+            changed = 0;
+        }
+        armed = picks[RS_RESET] == 1 ? now : 0;
+        revo_stab_row &r = g_rstab.row[RS_RESET];
+        r.last_pick = armed ? 1 : 0;
+        r.value = r.min_hash + (uint32_t)r.last_pick;
+    }
+    for (int i = 0; i < RS_RESET; ++i)
+        if (changed & (1u << i)) rv_requested.v[i] = (uint8_t)picks[i];
+    rv_dirty |= changed & RV_FIELDS;
     mpad_unlock();
-}
-
-static const char *rstab_tr(const char *s)
-{
-    return md_tr_help(s);
 }
 
 static void rstab_build_now(void)
@@ -268,7 +237,7 @@ static void rstab_build_now(void)
     mpad_lock();
     int picks[REVO_STAB_NROWS];
     rstab_read_picks(picks);
-    revo_stab_build(g_rstab, g_rstab_vt, picks, rstab_tr);
+    revo_stab_build(g_rstab, g_rstab_vt, picks, g_ival[IT_LANG] == 0);
     g_rstab_lang_built = g_ival[IT_LANG];
     for (uint32_t i = 0; i < g_rstab.L.n && i < REVO_STAB_LAB_MAX; i++)
     {
@@ -337,6 +306,7 @@ extern "C" __attribute__((used)) uint64_t rstab_visit_c(uint64_t visitor, uint64
     {
         for (int i = 0; i < REVO_STAB_NROWS; i++)
         {
+            if (i == RS_PREFER_HZ && !rv_active_plan.conflict) continue;
             uint32_t cap = 0, taken = 0;
             if (!rstab_pool(&cap, &taken) || !revo_stab_row_fits(cap, taken, g_rstab_per_row))
                 break;
@@ -367,7 +337,7 @@ extern "C" __attribute__((used)) uint64_t rstab_collect_c(uint64_t menu, uint64_
     if (ours)
     {
         rstab_sync_now();
-        if (rstab_pool(&cap, &t0) && revo_stab_page_fits(cap, 0u, REVO_STAB_NROWS, 2, g_rstab_per_row))
+        if (rstab_pool(&cap, &t0) && revo_stab_page_fits(cap, t0, REVO_STAB_NROWS - !rv_active_plan.conflict, 3, g_rstab_per_row))
             __atomic_store_n(&g_rstab_wanted, 1u, __ATOMIC_RELEASE);
         else
         {
@@ -387,8 +357,7 @@ static void revo_stab_start(void)
     if (g_rstab_started)
         return;
     g_rstab_started = true;
-    struct stat st;
-    g_rstab_enabled = (stat(REVO_STAB_OFF_FILE, &st) != 0);
+    g_rstab_enabled = true;
     g_rstab_vt[0] = (const void *)&rstab_nothing_0;
     g_rstab_vt[1] = (const void *)&rstab_attr_get_c;
     const void *const rest[14] = {(const void *)&rstab_attr_count_c, (const void *)&rstab_nothing_3,

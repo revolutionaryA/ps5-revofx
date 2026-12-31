@@ -31,9 +31,12 @@
 #include "native_pace.h"
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
 #include "revo_pace.h"
+#include "revo/runtime.h"
+static void rv_native_io(void);
 #include "revo_hitch.h"
 #include "revo_vrr.h"
 static volatile bool g_revo_fixed30 = false; /* worker -> flip_hook: /data/viceFx/ps5-fg-revo-fixed30 */
+static int g_revo_heartbeat = 0;
 static volatile bool g_revo_vrr_lfc = false; /* worker -> flip_hook: /data/ps5-vrr-unlock/lfc-active */
 static volatile bool g_revo_in_menu_now = false; /* flip_hook -> antilag: true while in 60/120fps map/menus */
 static volatile uint64_t g_revo_menu_flips = 0;
@@ -43,7 +46,8 @@ static void revo_vrr_write_log(double hz)
     struct revo_vrr_status vst;
     (void)revo_vrr_probe(REVO_VRR_DIR, &vst);
     volatile struct reg_shared *reg = (volatile struct reg_shared *)REG_STRUCT_ADDR;
-    const uint64_t b120 = (reg && reg->magic == REG_MAGIC) ? reg->hz120_state : 0u;
+    const uint64_t b120 = rv_intervals_30(hz) == 4 ? 2u :
+                          (reg && reg->magic == REG_MAGIC) ? reg->hz120_state : 0u;
     char buf[256];
     const size_t len = revo_vrr_format_summary(&vst, b120, hz, buf, sizeof(buf));
     if (len == 0)
@@ -284,7 +288,7 @@ static uint64_t g_cmd_ring_switches = 0;
 #define SW_MAX 192 /* ~54 fixed switches + one for each usable XML patch entry (menu.inc: MX_MAX 64) + room */
 struct sw_ent
 {
-    char path[96]; /* 12-21: /data/viceFx/ps5-fg-<name up to 48> (vfx_move.inc) */
+    char path[96]; /* 12-21: /data/viceFx/ps5-fg-<name up to 48> */
     volatile int on;
     volatile int want; /* -1: nothing to write; 0 / 1: the menu set it, the housekeeping thread writes it */
     volatile uint64_t ver; /* sw_stat_ver of its last stat (0: not there): a file's edits, seen off the frame path */
@@ -328,6 +332,8 @@ static int sw_add(const char *path, int on)
 /* is the switch (a file or folder) there? */
 static bool sw_on(const char *path)
 {
+    const int setting = rv_switch(path);
+    if (setting >= 0) return setting != 0;
     if (__atomic_load_n(&g_hk_failed, __ATOMIC_ACQUIRE))
     {
         struct stat st;
@@ -357,6 +363,7 @@ static uint64_t sw_ver(const char *path)
 /* set it (a folder) or clear it: at once in the cache, on /data by the housekeeping thread */
 static void sw_set(const char *path, bool on)
 {
+    if (rv_switch(path) >= 0) return;
     int i = sw_find(path);
     if (i < 0)
         i = sw_add(path, on ? 1 : 0);
@@ -373,25 +380,13 @@ static void sw_set(const char *path, bool on)
     g_sw[i].on = on ? 1 : 0;
     __atomic_store_n(&g_sw[i].want, on ? 1 : 0, __ATOMIC_RELEASE);
 }
-/* datadir (12-21, DATADIR-DESIGN-1218 5.1): for one release, a ps5-fg-* switch an old PC tool makes directly in /data
- * while the game runs is moved into /data/viceFx within 2 s (the loader moved everything else at the start). */
-#define VFX_MOVE_LATE_ONLY 1
-#include "vfx_move.inc" /* native/one/vfx_move.inc, staged next to this file by setup.sh; the late sweep only */
-static void vfx_late_sweep(void)
-{
-    struct vfx_move_stats s;
-    if (vfx_move_all(0, 1, &s) > 0)
-        flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
-             "datadir: switch(es) made in /data by an old tool, moved into /data/viceFx: moved %d, duplicates removed %d, "
-             "kept aside %d, failed %d\n", s.moved, s.removed, s.aside, s.failed);
-}
-static volatile bool g_hk_counters = false; /* the worker asks for the counters file */
+static volatile bool g_hk_counters = false;
 static volatile uint64_t g_hk_rounds = 0, g_hk_max_ns = 0;
 static void write_counters(const char *why);
 static void *hk_thread(void *arg)
 {
     (void)arg;
-    uint64_t next = 0, next_sweep = 0;
+    uint64_t next = 0, next_sync = 0;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     uint64_t next_hitch = 0;
     uint32_t seen_hitch_dirty = 0;
@@ -399,10 +394,13 @@ static void *hk_thread(void *arg)
     for (;;)
     {
         const uint64_t now = tsc();
-        if (now >= next_sweep)
+        if (now >= next_sync)
         {
-            vfx_late_sweep(); /* before the stat pass, so a moved switch reads on in this round */
-            next_sweep = now + NS_TO_TSC(2000000000ull);
+            rv_native_io();
+            struct revo_vrr_status plugin;
+            (void)revo_vrr_probe(REVO_VRR_DIR, &plugin);
+            __atomic_store_n(&g_revo_heartbeat, plugin.lfc_active, __ATOMIC_RELEASE);
+            next_sync = now + NS_TO_TSC(250000000ull);
         }
         const int n = __atomic_load_n(&g_sw_n, __ATOMIC_ACQUIRE);
         for (int i = 0; i < n; i++)
@@ -615,7 +613,7 @@ __attribute__((target("avx2,clflushopt"))) static void frame_copy(void *dst, con
 }
 
 #include "antilag.inc" /* Anti-Lag 2 / Reflex-style pre-input pacer (/data/viceFx/ps5-fg-antilag) */
-#include "menu.inc" /* the in-game menu: pad hook, the /data switches, blended into every shown frame while open */
+#include "menu.inc" /* HUD, input timing and the native settings adapter */
 #if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
 #include "stab.inc" /* the settings tab: the WindyFilm rows in the game's own Settings menu (/data/viceFx/ps5-fg-stab) */
 #else
@@ -981,6 +979,12 @@ static uint64_t game_vblanks(uint64_t vb)
 {
     if (!g_game_fps || !vb)
         return 0;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    if (g_game_fps == 30) {
+        const unsigned stable = rv_intervals_30((double)g_tsc_hz / (double)vb);
+        if (stable) return stable;
+    }
+#endif
     const double need = (double)g_tsc_hz / (double)g_game_fps / (double)vb - 0.02;
     uint64_t k = need > 0.0 ? (uint64_t)need : 0;
     if ((double)k < need)
@@ -1107,7 +1111,8 @@ static void measure_refresh(int32_t handle)
     g_refresh_rc = rc;
     const double hz = vb ? (double)g_tsc_hz / (double)vb : 0.0;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    __atomic_store_n(&g_revo_vrr_lfc, vrr_st.lfc_active != 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_revo_heartbeat, vrr_st.lfc_active, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_revo_vrr_lfc, vrr_st.lfc_active && rv_intervals_30(hz) == 4, __ATOMIC_RELEASE);
     revo_vrr_write_log(hz);
 #endif
     game_fps_read();
@@ -1371,7 +1376,7 @@ static void poll_live_switches(void)
 {
     const tr_busy_probe busy_probe("the switches poll"); /* F8.5 (trainer.inc): a build in here (LSFG's, FSR3's, MOTION's) marks the launch busy */
     struct stat st;
-    menu_poll(); /* the menu's changed values -> the switches read below (they apply at once) */
+    menu_poll();
 #if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     stab_poll(); /* the settings tab (stab.inc): the game's rows <-> the WindyFilm picks, its logs */
 #else
@@ -1438,7 +1443,8 @@ static void poll_live_switches(void)
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     __atomic_store_n(&g_revo_fixed30, sw_on("/data/viceFx/ps5-fg-revo-fixed30"), __ATOMIC_RELEASE);
     {
-        const bool lfc = sw_on(REVO_VRR_LFC_ACTIVE);
+        const bool lfc = __atomic_load_n(&g_revo_heartbeat, __ATOMIC_ACQUIRE) && g_vblank_ticks &&
+                         rv_intervals_30((double)g_tsc_hz / (double)g_vblank_ticks) == 4;
         if (lfc != __atomic_load_n(&g_revo_vrr_lfc, __ATOMIC_ACQUIRE))
         {
             __atomic_store_n(&g_revo_vrr_lfc, lfc, __ATOMIC_RELEASE);
@@ -3644,8 +3650,6 @@ static int np_why_not(void)
         return NPW_GENS;
     if (g_hold2)
         return NPW_HOLD2;
-    if (g_menu_open)
-        return NPW_MENU;
     if (menu_stats_on())
         return NPW_STATS;
     if (menu_note_on())
@@ -3675,7 +3679,7 @@ static bool off_direct_ok(void)
 #endif
     /* the status banner (menu.inc menu_note) is drawn only into our copied frames, and "FRAME GEN ON" waits for the
      * frame rates the present thread measures: copies while it shows */
-    return g_off_direct && g_gens == 0 && !g_hold2 && !g_menu_open && !menu_stats_on() && !menu_note_on() &&
+    return g_off_direct && g_gens == 0 && !g_hold2 && !menu_stats_on() && !menu_note_on() &&
            __atomic_load_n(&g_capture_left, __ATOMIC_ACQUIRE) <= 0 && __atomic_load_n(&g_ui_real_left, __ATOMIC_ACQUIRE) <= 0;
 }
 
@@ -3742,8 +3746,10 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
             {
                 const uint64_t reset_ep = __atomic_load_n(&g_ul_s10_reset_calls, __ATOMIC_RELAXED);
                 const int focus_odd = (__atomic_load_n(&g_f4q_shape_now, __ATOMIC_RELAXED) != 0u);
+                const int phase = __atomic_load_n(&g_revo_load_phase, __ATOMIC_ACQUIRE);
+                const bool loading = rv_live(RS_UPSCALER) <= RV_SOLIZ && (phase == 0 || phase == 1);
                 if (revo_hitch_record(&g_revo_hitch, now, g_tsc_hz, (uint32_t)ev_ms(),
-                                      (uint32_t)(g_flip_seq + 1u), revo_in_menu ? 1 : 0, q_wait,
+                                      (uint32_t)(g_flip_seq + 1u), revo_in_menu || loading, q_wait,
                                       reset_ep, focus_odd))
                     __atomic_fetch_add(&g_revo_hitch_dirty, 1u, __ATOMIC_RELEASE);
                 __atomic_store_n(&g_revo_hitch_lock, 0u, __ATOMIC_RELEASE);
@@ -4138,7 +4144,7 @@ static void worker_take_job(void)
 static void *frame_worker(void *arg)
 {
     (void)arg;
-    menu_install(); /* hook the pad for the in-game menu (menu.inc) */
+    menu_install(); /* HUD and low-latency input timing */
     uint64_t done = __atomic_load_n(&g_flip_seq, __ATOMIC_ACQUIRE);
     g_worker_done = done;
     __atomic_store_n(&g_chain_gate, done, __ATOMIC_RELEASE);
@@ -4149,7 +4155,7 @@ static void *frame_worker(void *arg)
     bool first = true;
     bool want = true;
     uint64_t next_poll = 0;
-    uint64_t idle_since = 0;
+    uint64_t idle_since = 0, next_ui = 0;
     for (;;)
     {
         worker_take_job(); /* module_start's (worker_run above): before any frame flows */
@@ -4159,6 +4165,12 @@ static void *frame_worker(void *arg)
         f4v_tick(); /* fsr4/fsr4_f4v.inc: the remote screenshot's steps */
 #endif
         const uint64_t now = tsc();
+        /* Debounce choices independently from the slow diagnostic poll. */
+        if (now >= next_ui) {
+            next_ui = now + NS_TO_TSC(33000000ull);
+            if (g_rstab_started && g_rstab_enabled && rstab_ready()) rstab_sync_now();
+            if (rv_update_controls()) next_poll = 0;
+        }
         /* build 29: the switches are polled right after a frame's work is done (below), when the worker has the most
          * time before the next frame. Polled here, at any moment, the poll (some twenty stat() calls, ~2.5 ms) now and
          * then landed just as a frame arrived and made its block late: three frames without their generated frames,

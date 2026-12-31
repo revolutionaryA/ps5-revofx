@@ -147,7 +147,7 @@ else
   D2S_OBJS=()
   for f in "${D2S_SRCS[@]}" "$D2S_DIR/lsfg_cache.c"; do
     o="$D2S_O/$(basename "$f" .c).o"
-    "$SDK/bin/prospero-clang" -O2 -w -c $D2S_CFLAGS -o "$o" "$f" 2>&1 | grep -v 'no version information' || true
+    "$SDK/bin/prospero-clang" -O2 -w -c $D2S_CFLAGS -o "$o" "$f" 2>&1 | sed '/no version information/d'
     test -s "$o" || { echo "BUILD FAILED: $f"; exit 1; }
     D2S_OBJS+=("$o")
   done
@@ -155,7 +155,7 @@ fi
 "$SDK/bin/prospero-clang" -Wall -Wextra -Werror -O2 $DEFS -I"$M2R" -I"$M3" -I"$M2" ${D2S_DIR:+-I"$D2S_DIR"} \
   -DLANG_ZH_BIN="\"$M3/lang/zh-Hans.bin\"" -o "$HERE/$OUT" \
   "$HERE/ps5fg.c" "$HERE/part_m2inj.c" "$HERE/part_m3b3c.c" "$VKO" ${DLLO[@]+"${DLLO[@]}"} ${D2S_OBJS[@]+"${D2S_OBJS[@]}"} \
-  2>&1 | grep -v 'no version information' || true
+  2>&1 | sed '/no version information/d'
 test -s "$HERE/$OUT" || { echo "BUILD FAILED: $OUT"; exit 1; }
 if [ "$NODLL" = 1 ] && grep -aqF 'This program cannot be run in DOS mode' "$HERE/$OUT"; then
   echo "NODLL: a Windows PE image is inside $OUT - refused"; rm -f "$HERE/$OUT"; exit 1

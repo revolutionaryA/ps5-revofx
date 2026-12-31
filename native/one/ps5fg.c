@@ -12,8 +12,7 @@
  *      = in the world. Then the slot is put back (mvview checks it holds the original) - the stub stays, unused;
  *   5. m3b3c_main (part_m3b3c.c = m3b3c.c unchanged): load the module into the same pid.
  * Progress: stdout/klog ("ps5-fg:") and /data/viceFx/ps5-framegen-logs/ps5-fg-loader.txt.
- * Before step 1, at every start: /data/viceFx/ps5-fg/settings.txt is brought in step with the /data/viceFx/ps5-fg-* switches
- * (settings.inc: a person's edit of it is applied, then it is written again) and /data/viceFx/ps5-fg/report.zip is written
+ * At startup the loader records the resident settings in report.zip
  * (report.inc: the logs and the settings in one file to send with a problem report).
  */
 #include <sys/stat.h>
@@ -473,17 +472,22 @@ static void ss_say_switches(int model);
 static void ss_apply(pid_t pid, uintptr_t base, int model);
 static void ss_keytest_apply(pid_t pid, uintptr_t base, int model);
 static int ss_keyx_wanted(int model); /* F4z3: the Series X key test (cave.inc places its net) */
+#include "../m3b3/revo/store.h"
+static struct rv_record launch_settings;
+static void st_at_game_launch(void) {
+    launch_settings = rv_initial();
+    if (rv_read(RV_ROOT, RV_CONFIG, &launch_settings) < 0)
+        out("RevoFX: unreadable settings, using defaults\n");
+}
 #include "patches.inc" /* the game patches of patches/PPSA38500.xml, applied at launch when switched on */
 #include "cave.inc"    /* v0.6: our code's place in the text padding, around other mods already there */
 #include "codemem.inc" /* VI-Patch step 2: code memory - the mode, the first stage's handshake, a launch's result */
 #include "gfxtab.inc"  /* F4z, from upstream V0.10 TEST 5V: the game's own Graphics settings page as one more tab of its Settings menu */
 #include "gfxprobe.inc" /* F4z: the graphics settings probe (reads only; the module writes ps5-gfxset.txt) */
 #include "seriess.inc"  /* F4z2: the Series S settings and the Game graphics page's own choices (off by default) */
-#include "profiles.inc" /* settings profiles: a named set of switches, applied at the start (on request, or on a clean console) */
 #if ONE_TESTER
 #include "cleanup.inc" /* v0.9 TEST 4: what earlier test rounds left in /data, removed at the start */
 #endif
-#include "settings.inc" /* /data/viceFx/ps5-fg/settings.txt: every switch in one file a person can read and edit */
 #define RP_XML_DIR UP_DIR
 #define RP_PSP_XML UP_PSP_XML
 #define RP_VP_TRYING UP_VP_TRYING
@@ -773,11 +777,7 @@ static void sensors_finish(void) {
         pthread_join(g_sensors_th, NULL);
 }
 #endif
-/* the live switches in /data that are not the normal settings: diagnostics that change what frame generation does
- * (nohudextra, hidegens, off, testpad, keep-pssr, ...). A forgotten one cost several test rounds (an 11.60 session's HUD
- * rules were off for days), so they are listed at every start. Not listed: what the in-game menu writes - the players'
- * own settings, FG_SETTINGS (profiles.inc; up to TEST 3 a v0.5.1 list here, so colour, sharpening and presets were
- * listed too) - their presets and XML entries, and the files the launcher and the payload keep there. */
+/* Maintenance files excluded from the diagnostic switch list. */
 static int switch_is_normal(const char *sw) {
     static const char *const SAME[] = {"patches",     "presets",      "loader.txt", "loader-prev.txt", "auto.txt",
                                        "auto.pid",    "autoarm",      "armed.pid",  "events.txt",      "sensors.txt",
@@ -786,9 +786,6 @@ static int switch_is_normal(const char *sw) {
                                        "status.txt",  "status.txt.tmp", /* the FG status file for overlays */
                                        "lang-zh",     "lang", "lodbias-game", "web-off"}; /* Language, LOD fallback, WebUI opt-out */
     static const char *const START[] = {"flow", "patch-", "xml-", "vp-", "profile-"}; /* vp-: VI-Patch picks, its files */
-    for (size_t i = 0; i < sizeof(FG_SETTINGS) / sizeof(FG_SETTINGS[0]); i++)
-        if (!strcmp(sw, FG_SETTINGS[i]))
-            return 1;
     for (size_t i = 0; i < sizeof(SAME) / sizeof(SAME[0]); i++)
         if (!strcmp(sw, SAME[i]))
             return 1;
@@ -839,11 +836,17 @@ static void one_report(int model, int64_t dms_mib, uint32_t fw) {
              "loader log\n",
              (unsigned long)FP_HASH, (fw >> 24) & 0xff, (fw >> 16) & 0xff, fw, hw[0] ? hw : "not known",
              model == GP_MODEL_PRO ? "PS5 Pro" : model == GP_MODEL_BASE ? "base PS5" : "not known", (long long)dms_mib);
-    st_on_line(on, sizeof(on));
+    size_t used = 0;
+    for (int k = 0; k < RS_RESET; ++k) {
+        const int n = snprintf(on + used, sizeof(on) - used, " %s=%u",
+                               rv_defs[k].key, (unsigned)launch_settings.values.v[k]);
+        if (n <= 0 || (size_t)n >= sizeof(on) - used) break;
+        used += (size_t)n;
+    }
     rp_bundle(head, on);
 }
 static void report_switches(void) {
-    DIR *d = opendir("/data/viceFx"); /* every switch lives in the ViceFX folder (vfx_move.inc) */
+    DIR *d = opendir("/data/viceFx");
     if (!d)
         return;
     char list[512];
@@ -867,10 +870,8 @@ static void report_switches(void) {
 }
 
 #include "langpack.inc" /* the menu's language pack, to /data for the module */
-#include "vfx_move.inc" /* 12-21: every ViceFX file in /data/viceFx; what older builds left in /data moves there */
 
 int main(void) {
-    vfx_move_start(find_game() > 0, "loader"); /* before the first log line: the early marks write to the new folder */
     em_begin(__DATE__ " " __TIME__, 1); /* first: a head line, "alive" each second for 20 s, "exit" at a clean exit */
     (void)mkdir("/data/viceFx", 0777); (void)mkdir("/data/viceFx/ps5-framegen-logs", 0777); /* every log goes here */
     em_mark("proc_set_name");
@@ -881,8 +882,6 @@ int main(void) {
     (void)rename(LOG_PATH, LOG_PREV); /* the last report kept aside, this one starts fresh */
     em_mark("first_out");
     out("ps5-fg: one payload (" ONE_NAME ") - catch the launch, wait for the game world, load frame generation\n");
-    if (g_vfx_move_note[0])
-        out("%s\n", g_vfx_move_note);
     em_mark("raise_rights");
     raise_rights();
 #if ONE_TESTER
@@ -895,15 +894,7 @@ int main(void) {
         const int model = gp_model(&mib);
         em_mark("fw_version");
         const uint32_t fw = kernel_get_fw_version();
-        /* settings.txt (settings.inc): a person's edit first - a profile below is applied "by itself" only on a
-         * console with no settings, and an edit is a setting; the file is written after the profile, so it shows
-         * what this launch really runs with */
-        em_mark("st_apply_edit");
-        (void)st_apply_edit("at the start");
-        em_mark("fg_profiles");
-        fg_profiles(model, fw); /* before the switches are read and reported */
-        em_mark("st_write");
-        st_write(1);
+        st_at_game_launch();
         em_mark("one_report");
         one_report(model, mib, fw); /* report.zip: after the settings file, and after the last loader log was kept aside */
     }

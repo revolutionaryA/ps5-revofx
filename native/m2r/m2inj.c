@@ -400,16 +400,8 @@ static int try_install(pid_t pid, uintptr_t *data_out) {
     s.fn_avail = fav;
     s.fn_is_out_sup = f_vosup;
     s.fn_cfg_out = f_vocfg;
-#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    {
-        struct stat st;
-        const int force60 = (stat("/data/viceFx/ps5-fg-revo-60hz", &st) == 0);
-        const int fixed30 = (stat("/data/viceFx/ps5-fg-revo-fixed30", &st) == 0);
-        s.want_120hz = (!force60 && !fixed30) ? 1u : 0u;
-    }
-#else
+    /* V3.1 defers the choice until the current VideoOut resolution is known. */
     s.want_120hz = 0u;
-#endif
     /* The 6.2 GiB startup allocation goes through a second direct-memory implementation (GOT slot
      * base+REG_VA_GOT2). Use the slot's live resolved value if it is resolved now. If it is still lazy (or
      * points into the eboot), leave fn_alloc2 = 0: the reghook re-reads the slot at registration and skips

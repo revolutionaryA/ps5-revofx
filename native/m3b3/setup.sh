@@ -352,6 +352,8 @@ fi
 cp "$M3/padhook.inc" /tmp/padhook.inc     # remote camera control for unattended testing (final-1160)
 cp "$M3/antilag.inc" /tmp/antilag.inc     # Anti-Lag 2 / Reflex-style pre-input pacer (/data/viceFx/ps5-fg-antilag)
 cp "$M3/native_pace.h" /tmp/native_pace.h # I6: native pacing's pure pieces (the inline loop; tests/native_pace_test.cpp)
+mkdir -p /tmp/revo
+cp "$M3"/revo/*.h "$M3"/revo/*.inc /tmp/revo/
 cp "$M3/revo_pace.h" /tmp/revo_pace.h     # RevoFX: smart 30fps gameplay / 60-120fps menu & map state machine (host-tested)
 cp "$M3/revo_antilag.h" /tmp/revo_antilag.h # RevoFX V1.1: passive zero-polling GPU completion tracking (host-tested)
 cp "$M3/revo_hitch.h" /tmp/revo_hitch.h   # RevoFX V1.1: 30fps frame-time hitch attribution ring buffer (host-tested)
@@ -398,7 +400,6 @@ cp "$M3/module.map" /tmp/g6-module.map
 # 5. the shared struct, so lsfg_test.cpp can read the allocator function pointers
 cp "$M2/alloc_shared.h" /tmp/lsfg-src/alloc_shared.h
 # 5b. the m2r reghook's struct (our registered buffers, the game's buffers): the real header, never a copy
-cp "$NATIVE/one/vfx_move.inc" /tmp/vfx_move.inc   # datadir: the late sweep of old-place switches (loop_label_inline.inc)
 cp "$NATIVE/m2r/reg_shared.h" /tmp/reg_shared.h
 
 echo "setup.sh: staged LSFG src + vkloader + module files under /tmp (G6_ZEROCOPY=$G6_ZEROCOPY)"

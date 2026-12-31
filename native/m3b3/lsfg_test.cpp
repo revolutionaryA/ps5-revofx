@@ -1388,7 +1388,7 @@ static int golden_phase(void)
  * The hung step is the LSFG mipmaps pass on its own (runs 220429/221110). Its table binds a
  * UBO, a border sampler, the 4K frame image (tiled 64KB_R_X), a nearest sampler and five
  * linear R32F storage images; it runs 32x32 groups with 4 KiB of LDS. Each replica below adds
- * one of those ingredients to a compiled shader of the same shape (replica/*.comp), dispatched
+ * one of those ingredients to a compiled shader of the same shape (replica shaders), dispatched
  * 60x34x1 like the real pass, with images allocated through VMA as LSFG's are. Stops at the
  * first that does not complete; the split driver's hang dump then shows its packets + table.
  * -> /data/viceFx/ps5-framegen-logs/ps5-replica.txt */
@@ -1747,6 +1747,7 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
      * arrives in rdi = argc, not in rsi = argp. Read it from argc. */
     const struct alloc_shared *sh = (const struct alloc_shared *)(uintptr_t)argc;
 #ifdef G6_HAS_MENU
+    rv_start();
     g_menu_ash = sh; /* the stats overlay's sensor functions (menu.inc) */
 #endif
     if (sh && sh->fn_malloc)
@@ -2491,7 +2492,19 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
             menu_hz_bringup(g_reg_handle); /* 120 Hz output (menu.inc), before the refresh is measured */
 #endif
         if (g_reg_handle >= 0)
+        {
             measure_refresh(g_reg_handle);
+#ifdef G6_HAS_MENU
+            const unsigned signal = rv_video_lines(g_reg_handle);
+            const double hz_now = g_refresh_rc == 0 && g_vblank_ticks
+                ? (double)g_tsc_hz / (double)g_vblank_ticks : 0.0;
+            rv_active_plan = rv_video_plan(rv_before, signal, g_hz_offered > 0,
+                                           g_hz_applied, hz_now, rv_app.boot);
+            flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt",
+                 "RevoFX output: VideoOut %u -> %u, %.2f Hz, target %u -> %u, 120 offered %d\n",
+                 rv_before, signal, hz_now, rv_active_plan.render, rv_active_plan.output, g_hz_offered);
+#endif
+        }
         else
             flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt", "refresh: no game handle in m2inj's struct -> 1 generated per real, 30 fps\n");
 #endif

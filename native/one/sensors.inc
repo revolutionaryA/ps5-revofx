@@ -36,7 +36,7 @@ static uint32_t g_ms_idle_tid[8];
 static double g_ms_prev_idle[8], g_ms_prev_t;
 static int g_ms_cpu_pct = -1;
 
-static int sensors_wanted(void) {
+__attribute__((unused)) static int sensors_wanted(void) {
     struct stat st;
     return stat(STATS_FLAG, &st) == 0;
 }
