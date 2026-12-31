@@ -2606,6 +2606,7 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
                 __atomic_store_n(&g_f4c.inserted, g_f4c.inserted + 1u, __ATOMIC_RELEASE);
             if (s->rcas)
                 __atomic_store_n(&g_f4c.rcas_blocks, g_f4c.rcas_blocks + 1u, __ATOMIC_RELEASE);
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
             if (s->rcas && (gw & ~(WL_WORD_ON | WL_WORD_HALF)) != 0u) /* as before the lens's bits */
                 __atomic_store_n(&g_f4c.color_blocks, g_f4c.color_blocks + 1u, __ATOMIC_RELEASE);
             if (s->rcas && fw != 0u)
@@ -2621,6 +2622,7 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
                 if (dof_restart)
                     __atomic_store_n(&g_f4c.dof_restarts, g_f4c.dof_restarts + 1u, __ATOMIC_RELEASE);
             }
+#endif
             done = (s->words > 0u);
             if (done && !s->taa)
             {
@@ -2692,7 +2694,10 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
         }
     }
     if (!done)
+    {
+        s_f4_prev_bypassed = true;
         __atomic_store_n(&s->state, F4S_MISSED, __ATOMIC_RELEASE);
+    }
     __atomic_store_n(&g_f4_use, use + 1u, __ATOMIC_RELEASE);
 }
 

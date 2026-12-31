@@ -519,15 +519,15 @@ static void test_revo_web(void)
     CHECK(web_exchange(&w, "GET /api/state HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp)) > 0 &&
               strstr(resp, "401 Unauthorized"),
           "WebUI rejects missing PIN with 401");
-    /* 3. Valid PIN returns unified V3.1 JSON state */
+    /* 3. Valid PIN returns unified V3.2 JSON state */
     snprintf(req, sizeof(req), "GET /api/state?k=%s HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
-              strstr(resp, "200 OK") && strstr(resp, "\"version\":\"3.1\"") &&
+              strstr(resp, "200 OK") && strstr(resp, "\"version\":\"3.2\"") &&
               strstr(resp, "\"game_running\":1") && strstr(resp, "\"config\":") &&
               strstr(resp, "\"status\":") && strstr(resp, "\"cache\":") &&
               strstr(resp, "\"budget\":") && strstr(resp, "\"vrr\":") &&
               strstr(resp, "revo_hitch: frames=300"),
-          "WebUI /api/state returns unified V3.1 JSON");
+          "WebUI /api/state returns unified V3.2 JSON");
     /* 4. POST /api/config saves unified revofx.cfg atomically */
     snprintf(req, sizeof(req), "POST /api/config?k=%s&key=perf_overlay&v=2 HTTP/1.1\r\nHost: x\r\n\r\n", w.key);
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&

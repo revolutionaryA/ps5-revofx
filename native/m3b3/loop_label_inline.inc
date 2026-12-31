@@ -34,6 +34,7 @@
 #include "revo_hitch.h"
 #include "revo_vrr.h"
 #include "revo_config.h"
+#include "revo_display_policy.h"
 /* V3.1 single-source-of-truth in-memory atomic config mirror (updated solely by revo_stab.inc).
  * Eliminates legacy /data/viceFx/ps5-fg-* stat() polling and writes across worker/runtime modules. */
 static volatile int g_revo_live_loaded = 0;
