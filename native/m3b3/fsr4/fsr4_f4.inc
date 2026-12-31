@@ -4022,12 +4022,16 @@ static bool f4_build_slot(uint64_t seq, const f4_key &K, bool taa)
     const bool last = rc_one;
     const bool grain = false;
     const bool gtile = false;
+    const bool labtile = false;
+    const bool hset = false;
     const int nhal = 0;
     const bool half = false;
+    const float fxq[8] = {};
     wd_layout dl = {};
     static wf_hplan hp;
     (void)pass; (void)softblk; (void)softq; (void)lens_now;
     (void)lword; (void)bword; (void)hword; (void)half; (void)dl; (void)hp;
+    (void)labtile; (void)hset; (void)fxq;
 #else
     const bool cine = __atomic_load_n(&g_wd_cine.on, __ATOMIC_ACQUIRE) != 0;
     float fxq[8];
