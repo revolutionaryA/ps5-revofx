@@ -10,18 +10,24 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CXX=${CXX:-c++}
 B=$(mktemp -d); trap 'rm -rf "$B"' EXIT
-"$CXX" -std=c++20 -O1 -g -mavx2 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined \
-    -fno-sanitize-recover=all -o "$B/menu_test" "$HERE/menu_test.cpp"
-"$CXX" -std=c++20 -O1 -g -mavx2 -Wall -Wextra -Werror -Wno-unused-function -DG6_FSR4_F4=1 \
-    -fsanitize=address,undefined -fno-sanitize-recover=all -o "$B/menu_test_f4" "$HERE/menu_test.cpp"
-"$CXX" -std=c++20 -O1 -g -mavx2 -Wall -Wextra -Werror -Wno-unused-function -DG6_FSR4_F4=1 -DG6_FSR4_LSFG=1 \
-    -fsanitize=address,undefined -fno-sanitize-recover=all -o "$B/menu_test_f4t" "$HERE/menu_test.cpp"
-echo "default build:"
-"$B/menu_test"
-echo "FSR4 build (G6_FSR4_F4=1):"
-"$B/menu_test_f4"
-echo "FSR4 + LSFG build (G6_FSR4_F4=1 G6_FSR4_LSFG=1):"
-"$B/menu_test_f4t"
+"$CXX" -std=c++20 -O2 -g -mavx2 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined \
+    -fno-sanitize-recover=all -o "$B/menu_test" "$HERE/menu_test.cpp" & P1=$!
+"$CXX" -std=c++20 -O2 -g -mavx2 -Wall -Wextra -Werror -Wno-unused-function -DG6_FSR4_F4=1 \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -o "$B/menu_test_f4" "$HERE/menu_test.cpp" & P2=$!
+"$CXX" -std=c++20 -O2 -g -mavx2 -Wall -Wextra -Werror -Wno-unused-function -DG6_FSR4_F4=1 -DG6_FSR4_LSFG=1 \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -o "$B/menu_test_f4t" "$HERE/menu_test.cpp" & P3=$!
+wait "$P1"; wait "$P2"; wait "$P3"
+"$B/menu_test" > "$B/out1.txt" 2>&1 & R1=$!
+"$B/menu_test_f4" > "$B/out2.txt" 2>&1 & R2=$!
+"$B/menu_test_f4t" > "$B/out3.txt" 2>&1 & R3=$!
+rc=0
+wait "$R1" || rc=1
+wait "$R2" || rc=1
+wait "$R3" || rc=1
+echo "default build:"; cat "$B/out1.txt"
+echo "FSR4 build (G6_FSR4_F4=1):"; cat "$B/out2.txt"
+echo "FSR4 + LSFG build (G6_FSR4_F4=1 G6_FSR4_LSFG=1):"; cat "$B/out3.txt"
+[ "$rc" -eq 0 ] || exit "$rc"
 "$B/menu_test_f4" --dump "$B/main_f4.bin"
 "$B/menu_test_f4t" --dump "$B/main_f4t.bin"
 cmp "$B/main_f4.bin" "$B/main_f4t.bin" || { echo "F4t: the main page differs from the FSR4 build's while LSFG is not offered"; exit 1; }

@@ -7,7 +7,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CXX=${CXX:-c++}
 B=$(mktemp -d); trap 'rm -rf "$B"' EXIT
 python3 -I "$HERE/../lang/gen_lang_pack.py" --check zh-Hans
-F="-std=c++20 -O1 -g -mavx2 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=all"
+F="-std=c++20 -O2 -g -mavx2 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=all"
 "$CXX" $F -o "$B/lang_test" "$HERE/lang_test.cpp" & P1=$!
 "$CXX" $F -DG6_FSR4_F4=1 -o "$B/lang_test_f4" "$HERE/lang_test.cpp" & P2=$!
 wait $P1; wait $P2
