@@ -41,6 +41,8 @@ static void catalog() {
                 CHECK(revo_stab_sync_step(tab, picks) == (previous == j ? 0u : 1u << i));
                 CHECK(picks[i] == j);
             }
+            row.value = UINT32_MAX;
+            CHECK(!revo_stab_sync_step(tab,picks) && row.value == row.min_hash + (unsigned)picks[i]);
             picks[i] = d.initial;
             CHECK(revo_stab_sync_step(tab, picks) == 0 && row.value == row.min_hash + d.initial);
         }
@@ -95,6 +97,7 @@ static void displays() {
     d.panel = 2160;
     d.signal = 1440;
     CHECK(rv_resolve(d,v).trim_pool);
+    CHECK(rv_video_plan(2160,0,1,1,0,v).output == 0);
     CHECK(rv_video_plan(2160,2160,1,0,59.94,v).output == 2160);
     CHECK(rv_video_plan(2160,2160,1,0,119.88,v).high_refresh);
     v.v[RS_PREFER_HZ] = 1;

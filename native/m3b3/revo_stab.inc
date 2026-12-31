@@ -215,6 +215,8 @@ static void rstab_sync_now(void)
     if (armed && TSC_NS(armed, now) >= 5000000000ull) armed = 0;
     picks[RS_RESET] = armed ? 1 : 0;
     uint32_t changed = revo_stab_sync_step(g_rstab, picks);
+    if ((changed & (1u << RS_PREFER_HZ)) && (!rv_active_plan.conflict || picks[RS_REVOHZ] != 0))
+        changed &= ~(1u << RS_PREFER_HZ);
     if (changed & (1u << RS_RESET)) {
         if (armed && picks[RS_RESET] == 2) {
             rv_requested = rv_defaults();

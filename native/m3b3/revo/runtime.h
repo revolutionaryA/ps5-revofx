@@ -6,6 +6,7 @@
 #include <locale.h>
 
 static struct rv_apply_state rv_app;
+static struct rv_record rv_last_disk; /* housekeeping thread after startup */
 static struct rv_values rv_requested; /* protected by mpad_lock after startup */
 static uint32_t rv_dirty, rv_waiting;
 static int rv_save_error;
@@ -26,6 +27,7 @@ static void rv_start(void) {
     struct rv_record config = rv_initial();
     rv_save_error = rv_read(RV_ROOT, RV_CONFIG, &config) < 0;
     rv_game_language = rv_locale(setlocale(LC_MESSAGES, NULL));
+    rv_last_disk = config;
     rv_requested = config.values;
     rv_begin(&rv_app, rv_requested);
     rv_publish_live();

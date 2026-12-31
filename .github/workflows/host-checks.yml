@@ -184,5 +184,5 @@ jobs:
       - name: Tester cleanup regression
         run: bash native/one/tests/run_cleanup_test.sh
 
-      - name: RevoFX pure 30fps native ultra-quality host test (presets, unlocked 99-row engine, FG-free menu)
+      - name: RevoFX resident, WebUI, native settings and display policy tests
         run: bash native/one/tests/run_revofx_test.sh

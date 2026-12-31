@@ -384,7 +384,7 @@ static inline void revo_web_build_state(struct revo_web *w, struct revo_web_clie
     (void)revo_vrr_probe(w->vrr_dir, &vst);
     snprintf(p, sizeof(p), "%s/ps5-framegen-logs/ps5-revo-vrr.txt", w->base_dir);
     revo_web_read_first_line(p, vraw, sizeof(vraw));
-    if (vraw[0] == '\0') {
+    if (!game_running || vst.lfc_off || !vst.lfc_active || vraw[0] == '\0') {
         (void)revo_vrr_format_summary(&vst, 0u, 0.0, vraw, sizeof(vraw));
         char *nl = strpbrk(vraw, "\r\n");
         if (nl)

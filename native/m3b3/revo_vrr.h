@@ -131,7 +131,8 @@ static inline size_t revo_vrr_format_summary(const struct revo_vrr_status *st, u
             lfc_s = "STANDBY";
     }
     const char *b120_s = "PENDING";
-    if (hz120_state == 1u)
+    if (!hz120_state && measured_hz > 1.0) b120_s = "SYSTEM";
+    else if (hz120_state == 1u)
         b120_s = "60HZ_ONLY";
     else if (hz120_state == 2u)
         b120_s = "APPLIED";

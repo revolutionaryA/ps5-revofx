@@ -434,7 +434,7 @@ static int32_t menu_pad_hook(int32_t handle, void *data)
 }
 
 /* ---- the pictures: rendered on the menu thread, blended by the present thread. Two of them, each double-buffered:
- * the menu (while open) and the stats overlay (while switched on). The present thread claims a picture (reading) for
+ * the banner and the stats overlay. The present thread claims a picture (reading) for
  * the length of one frame copy; the menu thread converts into the other one and then swaps (front). ---- */
 struct menu_pic
 {
@@ -1060,7 +1060,7 @@ static void *menu_thread(void *arg)
 #endif
         if (!stats && !note)
         {
-            usleep(20000);
+            usleep(80000);
             continue;
         }
         if (!__atomic_load_n(&g_mmem_ready, __ATOMIC_ACQUIRE))

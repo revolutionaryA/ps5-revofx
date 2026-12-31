@@ -4,13 +4,12 @@
 static void rv_native_io(void)
 {
     static unsigned stalls;
-    static rv_record last = rv_initial();
     rv_record disk = rv_initial();
     const int loaded = rv_read(RV_ROOT, RV_CONFIG, &disk);
     /* Preserve live settings through transient read failures. A corrupt first
      * launch can still be recovered by resetting from the native page. */
-    if (loaded == 1) last = disk;
-    else disk = last;
+    if (loaded == 1) rv_last_disk = disk;
+    else disk = rv_last_disk;
     rv_record request = disk;
     mpad_lock();
     if (rv_waiting && disk.ack != rv_waiting) {

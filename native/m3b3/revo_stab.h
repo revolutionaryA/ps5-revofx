@@ -186,7 +186,7 @@ static inline uint32_t revo_stab_sync_step(revo_stab_state &st, int picks[REVO_S
             r.last_pick = cur_game;
             changed |= (1u << i);
         }
-        else if (cur_pick != r.last_pick)
+        else if (cur_pick != r.last_pick || r.value != r.min_hash + (uint32_t)cur_pick)
         {
             r.last_pick = cur_pick;
             r.value = r.min_hash + (uint32_t)cur_pick;

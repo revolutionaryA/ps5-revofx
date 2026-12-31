@@ -31,7 +31,7 @@ static const struct rv_definition rv_defs[REVO_STAB_NROWS] = {
      {"增强细节。强度过高可能加重闪烁。","Enhance detail. Strong sharpening may increase shimmer."},
      {{"关闭","低","中","高"},{"Off","Low","Medium","High"}}},
     {"preferHz",2,0,RV_BOOT,{"优先高刷新率","Prefer High Refresh Rate"},
-     {"仅在 4K60 和 1440p120 冲突时优先后者。下次启动生效。","Prefer 1440p120 when 4K is limited to 60 Hz. Next launch."},RV_TOGGLE},
+     {"在 4K 下尝试 120 Hz，可能切换到 1440p。下次启动生效。","Try 120 Hz, allowing 1440p if needed. Next launch."},RV_TOGGLE},
     {"refresh",3,0,RV_BOOT,{"刷新率模式","Refresh Rate Mode"},
      {"自动模式保持游戏 30 帧并允许高帧率菜单。下次启动生效。","Auto targets 30 FPS in gameplay with fast menus. Next launch."},
      {{"自动","强制 60 Hz","全程 30 FPS"},{"Auto","Force 60 Hz","30 FPS everywhere"}}},

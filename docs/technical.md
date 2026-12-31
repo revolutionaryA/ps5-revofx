@@ -1,3 +1,5 @@
+> 本文记录上游历史实现。V3.1 请参阅[当前架构](ARCHITECTURE_HANDOFF.md)和[完整设置表](ROADMAP.md)。
+
 # Technical notes
 
 How ps5-mvfg works inside, what is tied to the game and to the firmware, and the switches behind every menu row. The
@@ -211,7 +213,7 @@ XML patch files, the last 40 lines of the last session's loader log and of the m
 never included, and `report.txt` names any log left out. To report a problem: close the game, start frame generation
 once more (so the session's logs are complete and get picked up), then copy `report.zip` over FTP and send it. It
 contains the logs as they are - nothing else from the console.
-Host tests: `bash native/one/tests/run_settings_test.sh`, `bash native/one/tests/run_report_test.sh`.
+Historical report test `(legacy)` `bash native/one/tests/run_report_test.sh`.
 
 **Presets** set the frame-generation and picture rows together (Mode, Generator, Sharpness, Color, Motion blur, HUD,
 Scene changes, Character guard, LSFG flow scale), never the overlay, skip intro or your XML patches. Three are built in
