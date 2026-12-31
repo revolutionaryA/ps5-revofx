@@ -175,9 +175,12 @@ static inline bool wlp_file_poll(wlp_file &f, const char *path, uint8_t *ix, uin
     }
     const size_t want = (uint64_t)st.st_size < WLP_IX_BYTES ? (size_t)st.st_size : (size_t)WLP_IX_BYTES;
     size_t got = 0;
-    while (got < want)
+    while (got < want && got < (size_t)WLP_IX_BYTES)
     {
-        const ssize_t r = pread(fd, ix + got, want - got, (off_t)got);
+        const size_t rem = want - got;
+        if (rem > (size_t)WLP_IX_BYTES)
+            break;
+        const ssize_t r = pread(fd, ix + got, rem, (off_t)got);
         if (r <= 0)
             break;
         got += (size_t)r;
