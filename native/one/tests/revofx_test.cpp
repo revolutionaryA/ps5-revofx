@@ -495,13 +495,10 @@ static void test_revo_web(void)
 
     struct revo_web w;
     CHECK(revo_web_init(&w, dir, 0) == 1 && w.port > 0, "WebUI binds ephemeral port");
-    char vdir[256], vlog[320];
-    snprintf(vdir, sizeof(vdir), "%s/vrr-unlock", dir);
-    snprintf(vlog, sizeof(vlog), "%s/vrr-lfcd.txt", dir);
-    snprintf(w.vrr_dir, sizeof(w.vrr_dir), "%s", vdir);
-    snprintf(w.vrr_log, sizeof(w.vrr_log), "%s", vlog);
+    snprintf(w.vrr_dir, sizeof(w.vrr_dir), "%s/vrr-unlock", dir);
+    snprintf(w.vrr_log, sizeof(w.vrr_log), "%s/vrr-lfcd.txt", dir);
     {
-        FILE *vf = fopen(vlog, "w");
+        FILE *vf = fopen(w.vrr_log, "w");
         if (vf) { fputs("lfcd: VRR active 48-120Hz\n", vf); fclose(vf); }
     }
     char req[512], resp[16384];
