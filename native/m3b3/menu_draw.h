@@ -3709,41 +3709,49 @@ static void md_render_revo_load(uint16_t *cv, const md_revo_load &ld)
     int pct = 100;
     if (ld.phase == 0)
         pct = 8 + (int)((ld.tick * 2u) % 10u);
+    else if (ld.phase == 4)
+        pct = 18 + (int)((ld.tick * 2u) % 10u);
     else if (ld.phase == 1)
     {
         const int tot = ld.total > 0 ? ld.total : 16;
-        pct = 15 + (ld.step * 82) / tot;
-        if (pct < 15)
-            pct = 15;
-        if (pct > 97)
-            pct = 97;
+        pct = 25 + (ld.step * 65) / tot;
+        if (pct < 25)
+            pct = 25;
+        if (pct > 90)
+            pct = 90;
     }
+    else if (ld.phase == 5)
+        pct = 94;
 
     char line1[40], line2[40], line3[40];
-    if (ld.phase < 2)
+    if (ld.phase == 2)
+        snprintf(line1, sizeof(line1), "REVO-FX ACTIVE");
+    else if (ld.phase == 3)
+        snprintf(line1, sizeof(line1), "REVO-FX FAILED");
+    else
     {
         static const char *const k_dots[3] = {".", "..", "..."};
         snprintf(line1, sizeof(line1), "REVO-FX LOADING%s", k_dots[(ld.tick / 4u) % 3u]);
     }
-    else if (ld.phase == 2)
-        snprintf(line1, sizeof(line1), "REVO-FX ACTIVE");
-    else
-        snprintf(line1, sizeof(line1), "REVO-FX FALLBACK");
 
-    const char *const model = ld.family ? "FSR 4.1.2" : "FSR4-SOLIZ";
-    if (ld.phase < 2)
-        snprintf(line2, sizeof(line2), "%s  %d%%", model, pct);
-    else if (ld.phase == 2)
+    const char *const model = ld.family ? "FSR4 FULL" : "FSR4 SOLIZ";
+    if (ld.phase == 2)
         snprintf(line2, sizeof(line2), "%s  READY", model);
+    else if (ld.phase == 3)
+        snprintf(line2, sizeof(line2), "%s  ERROR", model);
     else
-        snprintf(line2, sizeof(line2), "GAME TAA ACTIVE");
+        snprintf(line2, sizeof(line2), "%s  %d%%", model, pct);
 
     if (ld.phase == 0)
-        snprintf(line3, sizeof(line3), "INIT VULKAN");
+        snprintf(line3, sizeof(line3), "INIT FSR4");
+    else if (ld.phase == 4)
+        snprintf(line3, sizeof(line3), "READING CACHE");
     else if (ld.phase == 1)
-        snprintf(line3, sizeof(line3), "KERNELS %d/%d", ld.step, ld.total > 0 ? ld.total : 16);
+        snprintf(line3, sizeof(line3), "COMPILING %d/%d", ld.step, ld.total > 0 ? ld.total : 16);
+    else if (ld.phase == 5)
+        snprintf(line3, sizeof(line3), "PREPARING GPU");
     else if (ld.phase == 2)
-        snprintf(line3, sizeof(line3), "L1 R1 PAD - MENU");
+        snprintf(line3, sizeof(line3), "PAUSE -> REVO-FX");
     else
         snprintf(line3, sizeof(line3), "CHECK LOGS");
 

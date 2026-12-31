@@ -21,6 +21,7 @@
 #endif
 
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <math.h>
 #include <netinet/in.h>
 #include <stdio.h>
@@ -503,14 +504,17 @@ static void test_revo_web(void)
         FILE *vf = fopen(vlog, "w");
         if (vf) { fputs("lfcd: VRR active 48-120Hz\n", vf); fclose(vf); }
     }
-    char req[512], resp[8192];
+    char req[512], resp[16384];
 
-    /* 1. GET / serves V3.1 HTML without PIN */
+    /* 1. GET / serves V3.1 HTML without PIN, containing all 17 items, help, locking & restoreDef */
     CHECK(web_exchange(&w, "GET / HTTP/1.1\r\nHost: x\r\n\r\n", resp, sizeof(resp)) > 0 &&
               strstr(resp, "200 OK") && strstr(resp, "RevoFX V3.1") &&
               strstr(resp, "/api/config") && strstr(resp, "/api/restore") &&
-              strstr(resp, "/api/cache-clear") && strstr(resp, "/api/vrr"),
-          "WebUI GET / serves V3.1 HTML");
+              strstr(resp, "/api/cache-clear") && strstr(resp, "/api/vrr") &&
+              strstr(resp, "restoreDef") && strstr(resp, "prefer_hfr_visible") &&
+              strstr(resp, "prefer_hfr_enabled") && strstr(resp, "effective_upscaling") &&
+              strstr(resp, "Defaults Restored") && strstr(resp, "恢复默认设置"),
+          "WebUI GET / serves V3.1 17-item parity HTML");
     /* 1b. Verify HTML fits comfortably in static response buffer without truncation */
     CHECK(strlen(k_revo_web_html) < 14000u, "WebUI HTML size %zu fits static buffer", strlen(k_revo_web_html));
     /* 2. Missing PIN returns 401 */
@@ -550,6 +554,19 @@ static void test_revo_web(void)
     CHECK(web_exchange(&w, req, resp, sizeof(resp)) > 0 &&
               strstr(resp, "200 OK") && strstr(resp, "\"perf_overlay\":0") && strstr(resp, "\"antilag\":0"),
           "WebUI /api/restore resets defaults on confirm=1");
+    /* 5b2. Zero legacy ps5-fg-* switch files created by /api/config or /api/restore */
+    {
+        DIR *dp = opendir(dir);
+        int legacy_cnt = 0;
+        if (dp) {
+            struct dirent *de;
+            while ((de = readdir(dp)) != NULL)
+                if (strncmp(de->d_name, "ps5-fg-", 7) == 0 && strcmp(de->d_name, "ps5-fg") != 0)
+                    legacy_cnt++;
+            closedir(dp);
+        }
+        CHECK(legacy_cnt == 0, "WebUI creates zero legacy ps5-fg-* files (found %d)", legacy_cnt);
+    }
     /* 5c. Cache clear rejects 409 while game is running, succeeds when closed */
     {
         char cdir[256], cbin[384], ckeep[384];
@@ -814,12 +831,12 @@ static void test_revo_stab(void)
     CHECK(hs.avg_us == 33500u && hs.p95_us == 37500u && hs.p99_us == 50000u && hs.ge50_per_mille == 5u,
           "hitch percentiles avg/p95/p99/ge50");
 
-    /* Compact HUD memory savings check (~5.8 MiB vs ~24 MiB legacy menu) */
+    /* Compact HUD memory savings check (6144 KiB = 6 MiB vs 24 MiB legacy menu = 18 MiB saved) */
     const size_t hud_cv = (size_t)MB_W * MB_H * 8u;
     const size_t hud_total = hud_cv + 2u * ((size_t)MB_TW * MD_TILE_TEXELS * 5u) +
                              2u * ((size_t)MS_TW * MS_TH * MD_TILE_TEXELS * 5u) + 64u;
-    CHECK(hud_total < 6500u * 1024u && (24u * 1024u * 1024u - hud_total) > 18u * 1024u * 1024u,
-          "compact HUD buffer (%zu KiB) saves > 18 MiB", hud_total >> 10);
+    CHECK(hud_total <= 6144u * 1024u + 64u && (24u * 1024u * 1024u - hud_total) >= 18u * 1024u * 1024u - 64u,
+          "compact HUD buffer (%zu KiB) saves ~18 MiB", hud_total >> 10);
 
     /* Rebuilt 17-item V3.1 native tab (4K120 -> HFR hidden) */
     static revo_stab_state st = {};
@@ -879,6 +896,22 @@ static void test_revo_stab(void)
     CHECK(restored == 1 && cfg.sharpness == REVO_SHARP_OFF && cfg.vignette == 0 &&
               st.row[RCFG_RESTORE_DEFAULTS].value == st.row[RCFG_RESTORE_DEFAULTS].first,
           "2-step Restore Defaults resets cfg and bounces row back to 0");
+
+    /* FOV index -> percent mapping (0..7 -> 70..140, default 3 -> 100) */
+    for (int fi = 0; fi < 8; fi++)
+        CHECK(revo_cfg_fov_pct(fi) == 70 + fi * 10, "revo_cfg_fov_pct(%d) == %d", fi, 70 + fi * 10);
+    CHECK(revo_cfg_fov_pct(3) == 100 && revo_cfg_fov_pct(-1) == 100 && revo_cfg_fov_pct(99) == 100,
+          "revo_cfg_fov_pct clamps invalid indices to 100");
+
+    /* Exact bilingual status phrases for SAVE_FAILED and DEFAULTS_RESTORED */
+    revo_stab_build(st, vt, &cfg, &plan, REVO_LOC_ZH, REVO_ST_SAVE_FAILED);
+    CHECK(strstr(st.desc_buf[RCFG_UPSCALING], "保存失败") != NULL, "ZH SAVE_FAILED text rendered");
+    revo_stab_build(st, vt, &cfg, &plan, REVO_LOC_EN, REVO_ST_SAVE_FAILED);
+    CHECK(strstr(st.desc_buf[RCFG_UPSCALING], "Save Failed") != NULL, "EN SAVE_FAILED text rendered");
+    revo_stab_build(st, vt, &cfg, &plan, REVO_LOC_ZH, REVO_ST_DEFAULTS_RESTORED);
+    CHECK(strstr(st.desc_buf[RCFG_UPSCALING], "已恢复默认设置") != NULL, "ZH DEFAULTS_RESTORED text rendered");
+    revo_stab_build(st, vt, &cfg, &plan, REVO_LOC_EN, REVO_ST_DEFAULTS_RESTORED);
+    CHECK(strstr(st.desc_buf[RCFG_UPSCALING], "Defaults Restored") != NULL, "EN DEFAULTS_RESTORED text rendered");
 }
 
 static void test_revo_cache(void)

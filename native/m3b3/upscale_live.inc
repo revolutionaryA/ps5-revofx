@@ -342,29 +342,9 @@ static void ul_start_native(void)
     if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL))
         return;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    /* RevoFX V2.1 (A5): keep upscaler/resolution choices across restarts is LOCKED ON by default.
-     * Only the emergency WebUI flag /data/viceFx/ps5-fg-upscale-reset clears them back to defaults.
-     * On first boot enable FSR 4.1.2 Full + SKIP TAA + Texture detail AUTO. */
-    if (!sw_on("/data/viceFx/ps5-fg-revo-init-done") && !sw_on("/data/viceFx/ps5-fg-revo-noinit"))
-    {
-        sw_set(UL_FLAG_KEEP, true);
-        sw_set(UL_FLAG_TAA, true);
-        sw_set("/data/viceFx/ps5-fg-upscaler-fsr4full", true);
-        sw_set("/data/viceFx/ps5-fg-upscaler-fsr4", false);
-        sw_set("/data/viceFx/ps5-fg-fsr4-skip-taa", true);
-        sw_set("/data/viceFx/ps5-fg-lodbias-auto", true);
-        sw_set("/data/viceFx/ps5-fg-revo-init-done", true);
-        flog(UL_LOG, "upscale: RevoFX V2.1 first launch -> FSR 4.1.2 (FSR4 FULL), SKIP TAA locked ON, Keep ON, Texture detail AUTO\n");
-    }
-    const bool revo_keep = !sw_on("/data/viceFx/ps5-fg-upscale-reset");
-    sw_set(UL_FLAG_KEEP, revo_keep);
-    if (revo_keep)
-    {
-        flog(UL_LOG, "upscale: RevoFX Keep ON (locked): Upscaler %s, output %s, render %s from the last session\n",
-             sw_on(UL_FLAG_TAA) ? "GAME TAA" : "OFF", sw_on(UL_FLAG_OUT4K) ? "4K" : "1440p",
-             sw_on(UL_FLAG_720) ? "720" : sw_on(UL_FLAG_1080) ? "1080" : "as launched");
-        return;
-    }
+    /* V3.1: unified revofx.cfg controls upscaling; never auto-create legacy /data/viceFx/ps5-fg-* flags. */
+    flog(UL_LOG, "upscale: RevoFX V3.1 unified config active (zero legacy switch files)\n");
+    return;
 #endif
     if (sw_on(UL_FLAG_KEEP)) /* Keep after restart: the picks stay; ul_poll takes them once the renderer is up */
     {
@@ -1487,7 +1467,11 @@ static void ul_poll(void)
     if (!__atomic_load_n(&g_ul_ready, __ATOMIC_ACQUIRE))
         return;
     /* the Upscaler switch */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    const bool taa = (__atomic_load_n(&g_revo_live_upscaling, __ATOMIC_ACQUIRE) != REVO_UPS_OFF);
+#else
     const bool taa = sw_on(UL_FLAG_TAA);
+#endif
     if (taa && !__atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE))
         ul_hook_in("switched on live");
     else if (taa && (g_ul_removing || g_ul_stuck))

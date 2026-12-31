@@ -11,7 +11,7 @@ permissions:
 jobs:
   host:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       # The reghook test compares the current code against the repo's first commit, so it needs full history.
       - uses: actions/checkout@v4

@@ -269,14 +269,24 @@ static void antilag_on_pad_pre(int32_t handle, bool menu_open)
 
 static void antilag_poll(void)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    const bool on = __atomic_load_n(&g_revo_live_antilag, __ATOMIC_ACQUIRE) != 0;
+#else
     const bool on = sw_on("/data/viceFx/ps5-fg-antilag");
+#endif
     if (on != g_al_prev_on)
     {
         g_al_prev_on = on;
         g_al_extra_margin_ns = 0;
         __atomic_store_n(&g_al_on, on, __ATOMIC_RELEASE);
-        flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt", "antilag: %s (analytical v3, /data/viceFx/ps5-fg-antilag)\n",
-             on ? "ON" : "off");
+        flog("/data/viceFx/ps5-framegen-logs/ps5-worker.txt", "antilag: %s (analytical v3, %s)\n",
+             on ? "ON" : "off",
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+             "revofx.cfg"
+#else
+             "/data/viceFx/ps5-fg-antilag"
+#endif
+        );
     }
 }
 

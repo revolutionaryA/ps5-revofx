@@ -33,7 +33,16 @@
 #include "revo_pace.h"
 #include "revo_hitch.h"
 #include "revo_vrr.h"
-static volatile bool g_revo_fixed30 = false; /* worker -> flip_hook: /data/viceFx/ps5-fg-revo-fixed30 */
+#include "revo_config.h"
+/* V3.1 single-source-of-truth in-memory atomic config mirror (updated solely by revo_stab.inc).
+ * Eliminates legacy /data/viceFx/ps5-fg-* stat() polling and writes across worker/runtime modules. */
+static volatile int g_revo_live_loaded = 0;
+static volatile int g_revo_live_upscaling = REVO_UPS_FSR4_FULL; /* effective: AUTO resolved to FULL */
+static volatile int g_revo_live_tex_detail = 1;
+static volatile int g_revo_live_sharpness = 0;
+static volatile int g_revo_live_antilag = 0;
+static volatile int g_revo_live_fixed30 = 0;
+static volatile bool g_revo_fixed30 = false; /* worker -> flip_hook: synced from g_revo_live_fixed30 */
 static volatile bool g_revo_vrr_lfc = false; /* worker -> flip_hook: /data/ps5-vrr-unlock/lfc-active */
 static volatile bool g_revo_in_menu_now = false; /* flip_hook -> antilag: true while in 60/120fps map/menus */
 static volatile uint64_t g_revo_menu_flips = 0;
@@ -1371,11 +1380,12 @@ static void poll_live_switches(void)
 {
     const tr_busy_probe busy_probe("the switches poll"); /* F8.5 (trainer.inc): a build in here (LSFG's, FSR3's, MOTION's) marks the launch busy */
     struct stat st;
-    menu_poll(); /* the menu's changed values -> the switches read below (they apply at once) */
 #if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
+    menu_poll(); /* the menu's changed values -> the switches read below (they apply at once) */
     stab_poll(); /* the settings tab (stab.inc): the game's rows <-> the WindyFilm picks, its logs */
 #else
-    revo_stab_poll(); /* RevoFX V2.2: unified REVO-FX native Settings tab */
+    revo_stab_poll(); /* RevoFX V3.1: unified config load/save/WebUI sync BEFORE consumers poll */
+    menu_poll();
 #endif
     uint32_t want = g_gens_auto;
     {
@@ -1436,7 +1446,7 @@ static void poll_live_switches(void)
 #endif
     /* the frame-rate lock at once, and the game's frame rate read again (a change retimes the limiter) */
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    __atomic_store_n(&g_revo_fixed30, sw_on("/data/viceFx/ps5-fg-revo-fixed30"), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_revo_fixed30, __atomic_load_n(&g_revo_live_fixed30, __ATOMIC_ACQUIRE) != 0, __ATOMIC_RELEASE);
     {
         const bool lfc = sw_on(REVO_VRR_LFC_ACTIVE);
         if (lfc != __atomic_load_n(&g_revo_vrr_lfc, __ATOMIC_ACQUIRE))

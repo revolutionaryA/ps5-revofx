@@ -126,8 +126,13 @@ static void lod_bias_poll(void)
         g_lb_m2_refused_logged = true;
         flog(LB_LOG, "lodbias: +0xb0 initial bits %#x out of [-8, 8]: falling back to game mode 1\n", g_lb_mode2_bad);
     }
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    const bool want = __atomic_load_n(&g_revo_live_tex_detail, __ATOMIC_ACQUIRE) != 0;
+    const bool want_game = false;
+#else
     const bool want = sw_on(LB_FLAG);
     const bool want_game = sw_on(LB_FLAG_GAME);
+#endif
     if (want != g_lb_want_seen || want_game != g_lb_want_game_seen)
     {
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY

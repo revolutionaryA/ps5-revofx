@@ -554,6 +554,21 @@ int one_patch_game(int pid) {
             out("game patches: %s also switched on - only one Field of view at a time, skipped\n", id);
             want[i] = 0;
         }
+#if REVO_QUALITY_ONLY
+        if (gp_is_fov(id)) {
+            const struct revo_config *rc = gp_rcfg();
+            if (rc) {
+                const int want_pct = revo_cfg_fov_pct(rc->fov_idx);
+                if (want_pct == 100) {
+                    want[i] = 0;
+                } else {
+                    char want_id[16];
+                    snprintf(want_id, sizeof(want_id), "fov-%d", want_pct);
+                    want[i] = (strcmp(id, want_id) == 0) ? 1 : 0;
+                }
+            }
+        }
+#endif
         /* Dynamic weather (every cycle, no forecast) and the Story Mode Weather Fix (the chapter's season) pull the
          * weather two ways: one at a time, the story fix when both are on (the menu keeps them apart) */
         if (want[i] && strcmp(id, "weather") == 0 && gp_on("weather-story")) {

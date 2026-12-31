@@ -2007,6 +2007,64 @@ struct menu_gpx
 static menu_gpx g_gpx = {};
 static void menu_read_values(void)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* V3.1: single source of truth is revofx.cfg (loaded by revo_stab_start). Zero legacy switch scanning. */
+    struct revo_config dc;
+    revo_cfg_defaults(&dc);
+    g_ival[IT_MODE] = MODE_OFF;
+    g_ival[IT_GEN] = GEN_MOTION;
+    g_ival[IT_RCAS] = __atomic_load_n(&g_revo_live_loaded, __ATOMIC_ACQUIRE)
+                          ? __atomic_load_n(&g_revo_live_sharpness, __ATOMIC_ACQUIRE)
+                          : dc.sharpness;
+    g_ival[IT_COLOR] = 0;
+    g_ival[IT_HUD] = HUD_DETECT;
+    g_ival[IT_SCENE] = SCENE_REAL;
+    g_ival[IT_GUARD] = GUARD_ON;
+    g_ival[IT_UIMASK] = UIM_OFF;
+    g_ival[IT_FLOW] = 0;
+    g_ival[IT_LSFGHDR] = 0;
+    g_ival[IT_ANTILAG] = __atomic_load_n(&g_revo_live_loaded, __ATOMIC_ACQUIRE)
+                             ? __atomic_load_n(&g_revo_live_antilag, __ATOMIC_ACQUIRE)
+                             : dc.antilag;
+    g_ival[IT_MENUKEY] = 0;
+    g_ival[IT_LANG] = 0;
+    g_ival[IT_FAN] = 0;
+    g_ival[IT_FGMULT] = 0;
+    g_ival[IT_ULKEEP] = 1;
+    g_ival[IT_OVERLAY] = dc.perf_overlay;
+    g_ival[IT_BLUR] = dc.motion_blur ? BLUR_ON : BLUR_OFF;
+    g_ival[IT_VIGNETTE] = dc.vignette ? 1 : 0;
+    g_ival[IT_CA] = dc.chromatic_aberration ? 1 : 0;
+    g_ival[IT_GRAIN] = dc.film_grain ? 1 : 0;
+    g_gpx.dark_sw = g_gpx.dark = g_ival[IT_VIGNETTE];
+    g_gpx.aimvig_sw = g_gpx.aimvig = g_ival[IT_VIGNETTE];
+    g_gpx.flare_sw = g_gpx.flare_off = 1;
+    g_ival[IT_SKIPINTRO] = dc.skip_intro ? 1 : 0;
+    g_ival[IT_WEATHER] = dc.dynamic_weather ? 1 : 0;
+    g_ival[IT_WSTORY] = 0;
+    g_ival[IT_GFXTAB] = 0;
+    g_gg.on = false;
+    g_gg.preset = 0;
+    g_ival[IT_FOV] = dc.fov_idx;
+    if (g_lv_said < 0 && g_ival[IT_FOV] >= 0 && g_ival[IT_FOV] < MD_FOV_NVALS)
+        g_lv_said = MD_FOV_PCT[g_ival[IT_FOV]];
+    g_ival[IT_TAAMODE] = 0;
+    g_ival[IT_RES] = 0;
+    g_ival[IT_F4LUP] = 0;
+    g_ival[IT_F4FG] = 0;
+    g_ival[IT_AUTO] = 0;
+    g_ival[IT_UPSCALER] = UPS_FSR4FULL;
+    g_ival[IT_F4JIT] = 0;
+    g_ival[IT_F4EXP] = 0;
+    g_ival[IT_F4TAA] = 1;
+    g_ival[IT_REVO2K] = 0;
+    g_ival[IT_REVOHZ] = dc.refresh_mode;
+    g_out_pick = OUT_4K;
+    g_render_size = 0;
+    g_ival[IT_LODBIAS] = dc.texture_detail ? 1 : 0;
+    g_ival[IT_OVLPOS] = OVLPOS_TOP;
+    return;
+#endif
     g_ival[IT_MODE] = menu_mode_from_switches();
 #if G6_FSR3
     g_ival[IT_GEN] = flag_on("fsr3") ? GEN_FSR3 : flag_on("lsfg") ? GEN_LSFG : GEN_MOTION;
@@ -2142,81 +2200,9 @@ static void mk_log(const char *why)
 static void menu_write_switches(void)
 {
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    /* RevoFX V2.1: single-source-of-truth writes; clear legacy V1.x preset flags; leave fan curve untouched. */
-    flag_set("gens0", true);
-    flag_set("rcas-low", g_ival[IT_RCAS] == 1);
-    flag_set("rcas-med", g_ival[IT_RCAS] == 2);
-    flag_set("rcas-high", g_ival[IT_RCAS] == 3);
-    flag_set("antilag", g_ival[IT_ANTILAG] == 1);
-    {
-        const int mk = mk_valid(g_ival[IT_MENUKEY]);
-        for (int k = 1; k < MK_COUNT; k++)
-            flag_set(MK_SWITCHES[k], mk == k);
-        g_mk_mixed = false;
-    }
-    flag_set("lang-zh", g_ival[IT_LANG] == 1);
-    {
-        bool ovl_stats = false, ovl_game = false, ovl_bot = false;
-        revo_ovl_to_switches(g_ival[IT_OVERLAY], &ovl_stats, &ovl_game, &ovl_bot);
-        flag_set("stats", ovl_stats);
-        flag_set("patch-fpscounter", ovl_game);
-        flag_set("statbar-bottom", ovl_bot);
-        flag_set("statbar-auto", false);
-        flag_set("statbar-old", false);
-        flag_set("statbar-top", false);
-    }
-    flag_set(REVO_SW_VIG_ON, g_ival[IT_VIGNETTE] == 1);
-    flag_set(REVO_SW_CA_ON, g_ival[IT_CA] == 1);
-    flag_set(REVO_SW_GRAIN_ON, g_ival[IT_GRAIN] == 1);
-    flag_set("patch-novignette-off", g_ival[IT_VIGNETTE] == 1);
-    flag_set("patch-nodarkedges-off", g_ival[IT_VIGNETTE] == 1);
-    flag_set("patch-novignette", g_ival[IT_VIGNETTE] == 0);
-    flag_set("patch-nodarkedges", g_ival[IT_VIGNETTE] == 0);
-    flag_set("patch-noblur-off", g_ival[IT_BLUR] == BLUR_ON);
-    flag_set("patch-noblur", g_ival[IT_BLUR] == BLUR_OFF);
-    flag_set("patch-skipintro", g_ival[IT_SKIPINTRO] == 1);
-    flag_set("patch-weather", g_ival[IT_WEATHER] == 1);
-    flag_set(REVO_SW_WEATHER_OFF, g_ival[IT_WEATHER] == 0);
-    flag_set("patch-weather-story", false);
-    flag_set("patch-gfxtab", false);
-    flag_set("patch-gamegfx", false);
-    flag_set("patch-gamegfx-full", false);
-    flag_set("patch-revo-game", false);
-    flag_set("patch-revo-2k30", false);
-    flag_set("patch-revo-4k30", false);
-    flag_set("patch-revo-extreme", false);
-    flag_set("patch-seriesx", false);
-    flag_set("patch-seriess", false);
-    flag_set("patch-seriess-low", false);
-    for (int k = 0; k < MD_FOV_NVALS; k++)
-    {
-        if (!md_fov_on(k))
-            continue;
-        char n[24];
-        snprintf(n, sizeof(n), "patch-fov-%d", MD_FOV_PCT[k]);
-        flag_set(n, g_ival[IT_FOV] == k);
-    }
-    flag_set("upscale-keep", revo_keep_upscale_effective(flag_on(REVO_SW_UPSCALE_RESET)));
-    flag_set("fsr4-skip-taa", revo_skip_taa_effective(flag_on(REVO_SW_RUN_TAA)));
-    flag_set("f4-fg", false);
-    flag_set("f4-x3", false);
-    flag_set("f4-x4", false);
-    flag_set("upscaler-taa", MENU_UPS_LIVE(g_ival[IT_UPSCALER]));
-    flag_set("upscaler-fsr4", g_ival[IT_UPSCALER] == UPS_FSR4);
-    flag_set("upscaler-fsr4full", g_ival[IT_UPSCALER] == UPS_FSR4FULL);
-    menu_render_write();
-    flag_set("lodbias-auto", g_ival[IT_LODBIAS] == 1);
-    flag_set("revo-2k-only", g_ival[IT_REVO2K] == 1);
-    flag_set("revo-60hz", g_ival[IT_REVOHZ] == REVO_HZ_60);
-    flag_set("revo-fixed30", g_ival[IT_REVOHZ] == REVO_HZ_FIXED30);
-    flag_set("revo-120hz", false);
-    for (int k = 0; k < g_mx_n; k++)
-        if (g_mx[k].usable)
-        {
-            char name[24];
-            snprintf(name, sizeof(name), "xml-%s", g_mx[k].id);
-            flag_set(name, g_mx_on[k] != 0);
-        }
+    /* V3.1: unified revofx.cfg is written atomically by revo_stab_poll().
+     * Never create or overwrite legacy /data/viceFx/ps5-fg-* switch files. */
+    return;
 #else
     const int mode = g_ival[IT_MODE];
     if (mode != MODE_OTHER)
@@ -3739,7 +3725,7 @@ static void *menu_thread(void *arg)
         {
             const uint64_t lt = tsc();
             const int lph = __atomic_load_n(&g_revo_load_phase, __ATOMIC_ACQUIRE);
-            if (lph >= 2 && revo_load_done_t0 == 0)
+            if ((lph == 2 || lph == 3) && revo_load_done_t0 == 0)
                 revo_load_done_t0 = lt;
             if ((revo_load_done_t0 != 0 && TSC_NS(revo_load_done_t0, lt) >= 4000000000ull) ||
                 TSC_NS(revo_load_t0, lt) >= 45000000000ull)
@@ -3833,8 +3819,9 @@ static void *menu_thread(void *arg)
         /* the status banner: explicit note takes priority; otherwise RevoFX animated loading card while active */
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
         const bool exp_note = menu_note_explicit_on();
-        const bool load_card = !exp_note && !open &&
-                               (__atomic_load_n(&g_revo_loading_ind, __ATOMIC_ACQUIRE) != 0) &&
+        const int cur_lph = __atomic_load_n(&g_revo_load_phase, __ATOMIC_ACQUIRE);
+        const bool load_ind_allow = (__atomic_load_n(&g_revo_loading_ind, __ATOMIC_ACQUIRE) != 0) || (cur_lph == 3);
+        const bool load_card = !exp_note && !open && load_ind_allow &&
                                __atomic_load_n(&g_revo_load_show, __ATOMIC_ACQUIRE);
         if (load_card && (__atomic_load_n(&g_bpic.front, __ATOMIC_SEQ_CST) < 0 ||
                           (int)hdr != b_drawn_hdr || TSC_NS(revo_load_last_draw, now) >= 80000000ull))

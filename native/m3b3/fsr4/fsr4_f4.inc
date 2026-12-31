@@ -6687,7 +6687,9 @@ static void f4_defer(VkDevice device, VmaAllocator allocator, uint32_t qf)
     __atomic_store_n(&g_revo_load_phase, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_revo_load_step, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_revo_load_total, 16, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_revo_load_fam, sw_on("/data/viceFx/ps5-fg-upscaler-fsr4full") ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_revo_load_fam,
+                     __atomic_load_n(&g_revo_live_upscaling, __ATOMIC_ACQUIRE) == REVO_UPS_FSR4_SOLIZ ? 0 : 1,
+                     __ATOMIC_RELAXED);
 #endif
     {
         const int fd = open(F4_LOG, O_WRONLY | O_CREAT | O_TRUNC, 0777); /* a new log each session */
@@ -7980,8 +7982,19 @@ static void f4_poll(void)
             }
         }
     }
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    const int rups = __atomic_load_n(&g_revo_live_upscaling, __ATOMIC_ACQUIRE);
+    const bool taa = (rups != REVO_UPS_OFF);
+    __atomic_store_n(&g_f4_flag,
+                     rups == REVO_UPS_FSR4_FULL    ? 2
+                     : rups == REVO_UPS_FSR4_SOLIZ ? 1
+                                                   : 0,
+                     __ATOMIC_RELEASE);
+    (void)taa;
+#else
     const bool taa = sw_on(UL_FLAG_TAA);
     __atomic_store_n(&g_f4_flag, !taa ? 0 : sw_on(F4_FLAG_FULL) ? 2 : sw_on(F4_FLAG) ? 1 : 0, __ATOMIC_RELEASE);
+#endif
     const int jm = sw_on(F4_FLAG_JIT_GAME) ? 1 : sw_on(F4_FLAG_JIT_X) ? 2 : sw_on(F4_FLAG_JIT_Y) ? 3 : 0;
     if (jm != g_f4_jitmode) /* F4e: the FSR4 jitter row changed - the jitter's phase once more (this thread and
                              * f4_build_step, both the worker, are the only writers of the request) */
@@ -8001,8 +8014,8 @@ static void f4_poll(void)
     __atomic_store_n(&g_f4_hist_off, sw_on(F4_FLAG_HIST_OFF) ? 1 : 0, __ATOMIC_RELEASE); /* 2b */
     __atomic_store_n(&g_f4_taa_off, sw_on(F4_FLAG_FILM_TAA_OFF) ? 1 : 0, __ATOMIC_RELEASE); /* FILM-TAA 8.5 */
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    /* RevoFX V2.1 (A5): SKIP TAA is locked ON by default (avoid double upscaling); emergency opt-out via WebUI. */
-    __atomic_store_n(&g_f4_skiptaa, sw_on("/data/viceFx/ps5-fg-fsr4-run-taa") ? 0 : 1, __ATOMIC_RELEASE);
+    /* V3.1: SKIP TAA is always ON when FSR4 is active (zero double-upscaling). */
+    __atomic_store_n(&g_f4_skiptaa, 1, __ATOMIC_RELEASE);
 #else
     __atomic_store_n(&g_f4_skiptaa, sw_on(F4_FLAG_SKIP_TAA) ? 1 : 0, __ATOMIC_RELEASE); /* F4f, experimental */
 #endif
@@ -8041,9 +8054,13 @@ static void f4_poll(void)
         }
     }
     {
-        /* F4l: the Sharpness row's switches (the same ones the display RCAS of the plain builds reads) */
+        /* F4l: the Sharpness row's switches (V3.1 reads unified revofx.cfg atomic) */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        const int sh = __atomic_load_n(&g_revo_live_sharpness, __ATOMIC_ACQUIRE);
+#else
         const int sh = sw_on("/data/viceFx/ps5-fg-rcas-high") ? 3 : sw_on("/data/viceFx/ps5-fg-rcas-med") ? 2
                      : sw_on("/data/viceFx/ps5-fg-rcas-low")  ? 1 : 0;
+#endif
         static int sh_said = -1, force_said = -2;
         const int force = __atomic_load_n(&g_f4_sharp_force, __ATOMIC_ACQUIRE);
         __atomic_store_n(&g_f4_sharp, sh, __ATOMIC_RELEASE);
