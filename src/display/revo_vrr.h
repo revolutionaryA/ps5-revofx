@@ -165,3 +165,74 @@ static inline size_t revo_vrr_format_summary(const struct revo_vrr_status *st, u
         n = snprintf(buf, cap, "vrr: LFC=%s | boot120=%s\n", lfc_s, b120_s);
     return n > 0 ? ((size_t)n < cap ? (size_t)n : cap - 1u) : 0u;
 }
+
+/* ---- Hardware VRR flip-interval quantization detector (RevoFX V3.2) ----
+ * Observes consecutive flip timestamps directly with zero game RVAs or syscalls.
+ * On a fixed-refresh display, completed frame intervals quantize tightly to integer multiples
+ * of the panel refresh period (e.g. 8.33 ms at 120 Hz or 16.67 ms at 60 Hz).
+ * On an active VRR display, intervals spread smoothly across sub-vblank timings. */
+enum
+{
+    REVO_VRR_HW_UNKNOWN = 0,
+    REVO_VRR_HW_FIXED = 1,
+    REVO_VRR_HW_VARIABLE = 2
+};
+
+struct revo_vrr_meas
+{
+    uint64_t prev_tsc;
+    uint32_t total;
+    uint32_t quantized;
+    uint32_t state;
+    uint32_t quant_pct;
+};
+
+static inline void revo_vrr_meas_reset(struct revo_vrr_meas *m)
+{
+    if (!m)
+        return;
+    memset(m, 0, sizeof(*m));
+}
+
+static inline uint32_t revo_vrr_meas_sample(struct revo_vrr_meas *m,
+                                            uint64_t now_tsc,
+                                            uint64_t tsc_hz,
+                                            double nominal_hz)
+{
+    if (!m || tsc_hz == 0u || !(nominal_hz >= 20.0 && nominal_hz <= 300.0))
+        return m ? m->state : (uint32_t)REVO_VRR_HW_UNKNOWN;
+    if (m->prev_tsc == 0u || now_tsc <= m->prev_tsc)
+    {
+        m->prev_tsc = now_tsc;
+        return m->state;
+    }
+    const double dt_ms = (double)(now_tsc - m->prev_tsc) * 1000.0 / (double)tsc_hz;
+    m->prev_tsc = now_tsc;
+    if (dt_ms < 5.0 || dt_ms > 80.0)
+        return m->state; /* ignore pauses, loading stalls, Rest Mode gaps */
+
+    const double period_ms = 1000.0 / nominal_hz;
+    const double mult = (double)(uint64_t)(dt_ms / period_ms + 0.5);
+    double err_ms = dt_ms - mult * period_ms;
+    if (err_ms < 0.0)
+        err_ms = -err_ms;
+
+    if (m->total >= 128u)
+    {
+        m->total >>= 1;
+        m->quantized >>= 1;
+    }
+    m->total++;
+    if (err_ms <= 0.45)
+        m->quantized++;
+
+    if (m->total >= 24u)
+    {
+        m->quant_pct = (m->quantized * 100u) / m->total;
+        if (m->quant_pct >= 85u)
+            m->state = REVO_VRR_HW_FIXED;
+        else if (m->quant_pct <= 45u)
+            m->state = REVO_VRR_HW_VARIABLE;
+    }
+    return m->state;
+}

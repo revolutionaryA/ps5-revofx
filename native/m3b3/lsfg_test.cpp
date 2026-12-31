@@ -1913,9 +1913,11 @@ extern "C" __attribute__((visibility("default"))) int module_start(long argc, co
             __atomic_store_n(&g_revo_vkdbg, stat(REVO_VKDBG_FLAG, &rst) == 0 ? 1 : 0, __ATOMIC_RELEASE);
             g_revo_cache_on = stat(REVO_SHADER_CACHE_OFF, &rst) != 0 ? 1 : 0;
             struct revo_cache_stats cs = {};
+            uint32_t purged = 0u;
             if (g_revo_cache_on)
             {
                 (void)mkdir(REVO_SHADER_CACHE_DIR, 0777);
+                (void)revo_cache_validate_manifest(REVO_SHADER_CACHE_DIR, REVO_CACHE_BUILD_TAG, &purged);
                 (void)revo_cache_scan_dir(REVO_SHADER_CACHE_DIR, &cs);
                 g_revo_cache_warm = cs.warm;
                 (void)setenv("PS5VK_SHADER_CACHE_DIR", REVO_SHADER_CACHE_DIR, 1);

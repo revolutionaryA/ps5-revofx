@@ -46,7 +46,11 @@ SPV_DIR="$(mktemp -d /tmp/revofx-spv.XXXXXX)"
 trap 'rm -rf "$SPV_DIR"' EXIT
 F4_SHADERS=(f4_exp f4_rcas f4_hist f4_grain f4_hal f4_pass f4_dofa f4_dofp f4_dofg f4_dofz)
 for s in "${F4_SHADERS[@]}"; do
-  glslangValidator -V --target-env vulkan1.1 -I"$M3/fsr4" -o "$SPV_DIR/$s.spv" "$M3/fsr4/$s.comp"
+  EXTRA_GLSL_FLAGS=()
+  if [ "$s" = "f4_rcas" ]; then
+    EXTRA_GLSL_FLAGS=(-DREVO_QUALITY_ONLY=1)
+  fi
+  glslangValidator -V --target-env vulkan1.1 -I"$M3/fsr4" "${EXTRA_GLSL_FLAGS[@]}" -o "$SPV_DIR/$s.spv" "$M3/fsr4/$s.comp"
   if command -v spirv-val >/dev/null 2>&1; then
     spirv-val --target-env vulkan1.1 "$SPV_DIR/$s.spv"
   fi

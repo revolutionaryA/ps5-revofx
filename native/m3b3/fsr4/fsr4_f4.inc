@@ -2047,8 +2047,14 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
         var = __atomic_load_n(&g_f4_taa_live, __ATOMIC_SEQ_CST);
         taa = var >= 0;
     }
+    /* V3.2 anti-ghosting: track whether previous frame actually ran FSR4 (vs Game TAA / OFF / Pause / OOM fallback). */
+    static bool s_f4_prev_bypassed = true;
+    static int s_f4_prev_var = -1;
     if (var < 0 || __atomic_load_n(&g_f4_layout, __ATOMIC_ACQUIRE) < 0)
+    {
+        s_f4_prev_bypassed = true;
         return;
+    }
     if (g_f4_cb == 0)
     {
         /* f4_apply_before did not see the render thread's command buffer (FSR4 came on between the two, or the
@@ -2134,6 +2140,7 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
     if (s == nullptr)
     {
         g_f4c.notready++;
+        s_f4_prev_bypassed = true;
         return;
     }
     /* from here the block is ours: whatever happens, the next call looks at the next one */
@@ -2192,9 +2199,11 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
         /* FILM-TAA 8.7: an FSR4 block after TAA-film blocks starts its history over (not bridged); a TAA-film block's
          * reset word (read by f4_exp.comp alone) is a cut or a gap */
         const uint64_t gap = call - g_f4_last_call;
-        const bool bridge = !s->taa && !cut && g_f4_last_call != 0u && gap >= 2u && gap <= F4_GAP_BRIDGE &&
-                            !__atomic_load_n(&g_f4_gapreset, __ATOMIC_ACQUIRE) && !g_f4_taa_since;
-        const bool reset = s->taa ? cut || call - g_f4_taa_last_call != 1u : cut || g_f4_taa_since || (gap != 1u && !bridge);
+        const bool switch_or_fallback = s_f4_prev_bypassed || (s_f4_prev_var >= 0 && s_f4_prev_var != var);
+        const bool bridge = !s->taa && !cut && !switch_or_fallback && g_f4_last_call != 0u && gap >= 2u &&
+                            gap <= F4_GAP_BRIDGE && !__atomic_load_n(&g_f4_gapreset, __ATOMIC_ACQUIRE) && !g_f4_taa_since;
+        const bool reset = s->taa ? cut || call - g_f4_taa_last_call != 1u
+                                  : cut || switch_or_fallback || g_f4_taa_since || (gap != 1u && !bridge);
         const uint32_t jb[2] = {ul_ld32(b, 0xf8), ul_ld32(b, 0xfc)};
         float jx, jy;
         memcpy(&jx, &jb[0], 4);
@@ -2277,6 +2286,33 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
                 }
             }
         }
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        /* RevoFX V3.2 fast render-thread UBO path: zero WindyFilm, LUT, Lens, LENSFX, HDR-trim, EV or DOF work. */
+        (void)ty_live;
+        (void)have_v;
+        (void)cv;
+        if (m_prev)
+            wfm_collect(m_ran);
+        s->rt_seq = 0;
+        memcpy(u, u16, 64);
+        const uint32_t ui[5] = {K.ow, K.oh, reset ? 1u : 0u, K.lw, K.lh};
+        memcpy(u + 64, ui, 20);
+        const float pe[2] = {WF_PRE_EXPOSURE, WF_PRE_EXPOSURE};
+        memcpy(u + 84, pe, 8);
+        const float rs[2] = {0.0f, s->taa ? 0.0f : k_f4_sharp_s[f4_sharp_now()]};
+        memcpy(u + 92, rs, 8);
+        const uint32_t gw = 0u; /* both 2c HDR highlight guard & 2e low-light guard enabled */
+        memcpy(u + 100, &gw, 4);
+        uint32_t tail[2] = {s->build, 0u};
+        if (g_f4.meter_map)
+            tail[1] |= 0x400u | 0x800u;
+        memcpy(u + 104, tail, 8);
+        memset(u + 112, 0, F4_UBO_BYTES - 112);
+        const uint64_t dof_t = 0u;
+        const bool dof_restart = false;
+        (void)dof_t;
+        (void)dof_restart;
+#else
         if (m_prev)
             wfm_collect(m_ran); /* WindyFilm PROMPT-5: the k meter's samples back (they ran with that block) */
         f4_game_exposure(have_v ? cv : nullptr); /* WindyFilm step 3: read only, logged on the 15 s line */
@@ -2501,6 +2537,7 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
             ps5vk_flush_cpu_cache(sl, WD_NSLICE * WD_SLICE);
             __atomic_store_n(&g_wd_frate, (int)(fr * 10000.0f + 0.5f), __ATOMIC_RELEASE);
         }
+#endif /* !REVO_QUALITY_ONLY */
         ps5vk_flush_cpu_cache(u, F4_UBO_BYTES);
         const uint32_t total = s->words + rst_n; /* 6.7: the user data put back rides behind the block */
         uint32_t *const p = sceAgcCbNop((void *)c, total);
@@ -2584,10 +2621,15 @@ static void f4_apply_after(uint64_t a, uint64_t b, bool inputs_ok, bool cut)
                 if (dof_restart)
                     __atomic_store_n(&g_f4c.dof_restarts, g_f4c.dof_restarts + 1u, __ATOMIC_RELEASE);
             }
-            done = true;
+            done = (s->words > 0u);
+            if (done && !s->taa)
+            {
+                s_f4_prev_bypassed = false;
+                s_f4_prev_var = var;
+            }
             /* F4f: the TAA's own words were walked above (F4q: on every apply, before the block was taken) */
             /* FILM-TAA 8.8: never under a TAA-film block - the TAA's output IS the picture */
-            const bool skip = !s->taa && __atomic_load_n(&g_f4_skiptaa, __ATOMIC_ACQUIRE) != 0;
+            const bool skip = done && !s->taa && __atomic_load_n(&g_f4_skiptaa, __ATOMIC_ACQUIRE) != 0;
             if (skip)
             {
                 /* SKIP (F4_FLAG_SKIP_TAA). Reached only here: our block is in the stream, right behind these words
@@ -3161,11 +3203,15 @@ static const f4_bind k_f4_exp_b[6] = {{0, F4K_TEX, F4R_COLOR}, {1, F4K_SIMG, 0},
                                       {3, F4K_SSBO, F4R_METER},  /* 3: WindyFilm PROMPT-5, the k meter */
                                       {4, F4K_TEX, F4R_HIST},    /* 4, 5: the flicker diagnostic (read only) */
                                       {5, F4K_SIMG, F4R_OUT}};
-/* f4_rcas.comp (F4l): the chain's history (this frame's model colour, read only), the exposure state, the game's TAA
- * output (rgb replaced, alpha kept), the block's UBO; WindyFilm: the film tables; lens Step A: the lens's curves */
+/* f4_rcas.comp (F4l): under REVO_QUALITY_ONLY=1 only the 4 pure RCAS bindings exist (bindings 4..7 stripped). */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+static const f4_bind k_f4_rcas_b[4] = {{0, F4K_TEX, F4R_HIST}, {1, F4K_TEX, F4R_EXP}, {2, F4K_SIMG, F4R_OUT},
+                                       {3, F4K_UBO, F4R_UBO}};
+#else
 static const f4_bind k_f4_rcas_b[8] = {{0, F4K_TEX, F4R_HIST}, {1, F4K_TEX, F4R_EXP}, {2, F4K_SIMG, F4R_OUT},
                                        {3, F4K_UBO, F4R_UBO}, {4, F4K_SSBO, F4R_FILM}, {5, F4K_SSBO, F4R_GRAIN},
                                        {6, F4K_SSBO, F4R_HAL}, {7, F4K_SSBO, F4R_LENS}};
+#endif
 #define F4_RCAS_NB ((uint32_t)(sizeof(k_f4_rcas_b) / sizeof(k_f4_rcas_b[0])))
 /* f4_hal.comp (WindyFilm 5b): the pass's UBO slice, the levels, the game's TAA output (FSR4's post wrote it) */
 static const f4_bind k_f4_hal_b[4] = {{0, F4K_UBO, F4R_HALP}, {1, F4K_SSBO, F4R_HAL}, {2, F4K_SIMG, F4R_OUT},
@@ -3186,9 +3232,14 @@ static const f4_bind k_f4_dofp_b[2] = {{0, F4K_UBO, F4R_DOFK}, {1, F4K_SSBO, F4R
 static const f4_bind k_f4_dofg_b[3] = {{0, F4K_UBO, F4R_DOFK}, {1, F4K_SSBO, F4R_HAL}, {7, F4K_SSBO, F4R_DOFM}};
 static const f4_bind k_f4_dofz_b[6] = {{0, F4K_UBO, F4R_DOFK}, {1, F4K_SSBO, F4R_HAL}, {2, F4K_SIMG, F4R_OUT},
                                        {3, F4K_TEX, F4R_DEPTH}, {4, F4K_SSBO, F4R_DOFS}, {5, F4K_SSBO, F4R_LENS}};
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+static const f4_bind k_f4_rcas1_b[4] = {{0, F4K_TEX, F4R_HIST}, {1, F4K_TEX, F4R_EXP}, {2, F4K_SIMG, F4R_OUT},
+                                        {3, F4K_UBO, F4R_UBO2}};
+#else
 static const f4_bind k_f4_rcas1_b[8] = {{0, F4K_TEX, F4R_HIST}, {1, F4K_TEX, F4R_EXP}, {2, F4K_SIMG, F4R_OUT},
                                         {3, F4K_UBO, F4R_UBO2}, {4, F4K_SSBO, F4R_FILM}, {5, F4K_SSBO, F4R_GRAIN},
                                         {6, F4K_SSBO, F4R_HAL}, {7, F4K_SSBO, F4R_LENS}};
+#endif
 static_assert(sizeof(k_f4_rcas1_b) == sizeof(k_f4_rcas_b), "the first pass's set is RCAS's with another UBO");
 /* a DOF dispatch's pipeline (D0-D2 the same kernel by its mode) and bindings */
 static int f4_dof_pipe(uint32_t q) { return q < 3u ? F4_PIPE_DOFA : q == 3u ? F4_PIPE_DOFP : q == 4u ? F4_PIPE_DOFG : F4_PIPE_DOFZ; }
@@ -3311,21 +3362,16 @@ static void f4_base_step(void)
     else if (g_f4.base_step == 2)
     {
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-        /* RevoFX V2.3: WindyFilm, grain, halation, lens and DOF are unused in pure FSR4 mode;
-         * bind minimal 16-byte dummy storage buffers so f4_rcas.comp bindings 4..7 stay valid. */
+        /* RevoFX V3.2: WindyFilm, grain, halation, lens and DOF are stripped from f4_rcas.comp; zero dummy buffers. */
         g_f4.film_ok = false;
         g_f4.grain_ok = false;
         g_f4.hal_room = false;
         g_f4.hal_ok = false;
         g_f4.lens_ok = false;
         g_f4.dof_ok = false;
-        (void)f4_buffer(16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_f4.film, &g_f4.film_a, &g_f4.film_map, "film: none");
-        (void)f4_buffer(16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_f4.grain, &g_f4.grain_a, &g_f4.grain_map, "grain: none");
-        (void)f4_buffer(16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_f4.hal, &g_f4.hal_a, &g_f4.hal_map, "halation: none");
-        (void)f4_buffer(16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_f4.lens, &g_f4.lens_a, &g_f4.lens_map, "lens: none");
         g_f4.rcas_ok = f4_pipeline(F4_PIPE_RCAS, "rcas", f4_spv_rcas, (uint32_t)(sizeof(f4_spv_rcas) / 4u), k_f4_rcas_b, F4_RCAS_NB);
         if (!g_f4.rcas_ok)
-            F4L("F4l: the RCAS kernel did not compile - Sharpness and Color do nothing this session, FSR4 runs\n");
+            F4L("F4l: the RCAS kernel did not compile - Sharpness does nothing this session, FSR4 runs\n");
 #else
         /* WindyFilm: the two tables' room for RCAS's binding 4 (562 KiB), only when the tables are on this console
          * (/data/viceFx/ps5-fg-film/films.json at FSR4's first pick: memory is short beside Frame gen); else 16 bytes and no
@@ -3519,6 +3565,7 @@ static void f4_variant_fail(const char *why, bool mem = false)
         g_f4.failed[v] = true;
     g_f4.sw_build = false;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    __atomic_store_n(&g_revo_live_switch_err, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_revo_load_phase, 3, __ATOMIC_RELEASE);
 #endif
 }
@@ -3854,10 +3901,13 @@ static void f4_build_step(void)
     g_f4.phase = F4P_READY;
     g_f4.sw_build = false;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    __atomic_store_n(&g_revo_live_switch_err, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_revo_live_cache_build_ms,
+                     (uint32_t)__atomic_load_n(&g_revo_cache_build_ms, __ATOMIC_RELAXED), __ATOMIC_RELEASE);
     __atomic_store_n(&g_revo_load_step, __atomic_load_n(&g_revo_load_total, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
     __atomic_store_n(&g_revo_load_phase, 2, __ATOMIC_RELEASE);
     revo_cache_write_status();
-    F4L("RevoFX V2.3 cache: hits=%u misses=%u build=%llums arena=%uMiB\n",
+    F4L("RevoFX V3.2 cache: hits=%u misses=%u build=%llums arena=%uMiB\n",
         (unsigned)__atomic_load_n(&g_revo_cache_hits, __ATOMIC_RELAXED),
         (unsigned)__atomic_load_n(&g_revo_cache_misses, __ATOMIC_RELAXED),
         (unsigned long long)__atomic_load_n(&g_revo_cache_build_ms, __ATOMIC_RELAXED),
@@ -3954,6 +4004,26 @@ static bool f4_build_slot(uint64_t seq, const f4_key &K, bool taa)
     /* lens Step A: and / or the lens; LENSFX: and / or a vignette, aberration, barrel or radial blur */
     /* lens 12-18 (wd_dof.h wd_lens_gate): both follow the Depth of field row - while it says no (OFF, or CINEMATICS
      * ONLY with no cinematic camera) the block has neither; the render thread writes them only where s.lens is set */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX V3.2 fast slot-build path: zero WindyFilm, Grain, Halation, Lens, LENSFX, DOF or EV planning. */
+    const bool sharp_on = !taa && f4_sharp_now() != 0;
+    const bool rc_one = g_f4.rcas_ok && sharp_on;
+    const bool pass = false;
+    const bool softblk = false;
+    const bool softq = false;
+    const bool lens_now = false;
+    const uint32_t lword = 0u, bword = 0u, hword = 0u, dof = 0u;
+    const bool rcas = rc_one;
+    const bool last = rc_one;
+    const bool grain = false;
+    const bool gtile = false;
+    const int nhal = 0;
+    const bool half = false;
+    wd_layout dl = {};
+    static wf_hplan hp;
+    (void)pass; (void)softblk; (void)softq; (void)lens_now;
+    (void)lword; (void)bword; (void)hword; (void)half; (void)dl; (void)hp;
+#else
     const bool cine = __atomic_load_n(&g_wd_cine.on, __ATOMIC_ACQUIRE) != 0;
     float fxq[8];
     f4_fx_now(fxq);
@@ -4074,6 +4144,7 @@ static bool f4_build_slot(uint64_t seq, const f4_key &K, bool taa)
                 hp.fgw, hp.fgh, (double)WF_FE_A0, (double)WF_FE_MLO, (double)WF_FE_MHI);
         }
     }
+#endif /* !REVO_QUALITY_ONLY */
     /* 2b: + the history's rescale right after the exposure (f4_hist.comp leaves at once while the exposure stands) */
     const bool hist = !taa && g_f4.set_hist != VK_NULL_HANDLE && !__atomic_load_n(&g_f4_hist_off, __ATOMIC_ACQUIRE);
     /* Step B (B1): the dispatches as a list (wd_dof.h wd_order: exposure, [hist], the chain, halation x nhal, [the
@@ -6711,12 +6782,13 @@ static void f4_defer(VkDevice device, VmaAllocator allocator, uint32_t qf)
     else
         F4L("F4i: Frame gen OFF at launch (the menu's Frame gen row, then restart the game): real frames only\n");
 #elif defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    const bool revo_2k_only = sw_on("/data/viceFx/ps5-fg-revo-2k-only");
+    struct revo_display_plan rdp;
+    revo_display_boot_plan(REVO_CFG_PATH, REVO_DCAPS_PATH, NULL, NULL, &rdp);
+    const bool revo_2k_only = (rdp.use_4k_profile == 0) || (__atomic_load_n(&g_revo_safe_mode, __ATOMIC_ACQUIRE) != 0);
     if (revo_2k_only)
     {
         __atomic_store_n(&g_ul_out_ok, false, __ATOMIC_RELEASE);
-        F4L("RevoFX: 2K-only VRAM boost ON (/data/viceFx/ps5-fg-revo-2k-only): leaving 4K FSR4 chains out (~140 MiB "
-            "pool instead of ~286 MiB) and locking Output to 1440P\n");
+        F4L("RevoFX V3.2: 2K/Safe-Mode compact VRAM layout active: omitting 4K FSR4 chains (~140 MiB pool)\n");
     }
 #endif
     f4_mem_report("module start, before FSR4's reservation", 0, true);
@@ -7958,6 +8030,40 @@ static void f4_flk_dump(void)
 }
 static void f4_poll(void)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* RevoFX V3.2: zero legacy /data/viceFx/ps5-fg-* switch polling on worker thread! */
+    const int rups = __atomic_load_n(&g_revo_live_upscaling, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&g_f4_flag,
+                     rups == REVO_UPS_FSR4_FULL    ? 2
+                     : rups == REVO_UPS_FSR4_SOLIZ ? 1
+                                                   : 0,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_sharp, __atomic_load_n(&g_revo_live_sharpness, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_skiptaa, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_jitmode, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_expmode, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_color, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_color_split, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_taa_off, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_flk, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_pre_off, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_pre_lock, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_pre_measure, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_flare_off, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_flare_measure, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_labtile_off, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_flare_noskip, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_nots, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_gapreset, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_rcashdr_off, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_rcasdark_off, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4_hist_off, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4r_mvk, 1000, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4q_focus_insert, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4q_focus_fg, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_f4q_focus_mid, true, __ATOMIC_RELEASE);
+    /* F4j: after each game reset, log the kernel's memory and upscaler sizes */
+#else
     __atomic_store_n(&g_f4_flk, sw_on(F4_FLAG_FLK) ? 1 : 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_f4_pre_off, sw_on(F4_FLAG_PRE_OFF) ? 1 : 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_f4_pre_lock, sw_on(F4_FLAG_PRE_LOCK) ? 1 : 0, __ATOMIC_RELEASE);
@@ -8127,6 +8233,7 @@ static void f4_poll(void)
     f4_lens_poll(); /* lens Step A */
     f4_fx_poll();   /* LENSFX */
     f4_ev_poll();   /* O17: the live exposure */
+#endif /* !REVO_QUALITY_ONLY */
     /* F4j: after each game reset the live path asked for (a new render / output): the kernel's memory and the sizes
      * the game's upscaler holds now - the game's memory at every Output / Render pick, as evidence */
     static uint32_t resets_seen = 0;
@@ -8434,6 +8541,10 @@ static void f4_tick(void)
             if (!f4_switch_room(g_f4.var, want))
             {
                 g_f4.sw_keep = true;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+                __atomic_store_n(&g_revo_live_switch_err, 1, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_revo_load_phase, 3, __ATOMIC_RELEASE);
+#endif
                 __atomic_store_n(&g_f4_live_var, flag ? g_f4.var : -1, __ATOMIC_RELEASE);
                 if (flag && have)
                     f4_fill(call, K);

@@ -30,20 +30,35 @@
 
 #if REVO_QUALITY_ONLY
 #include "../../src/config/revo_config.h"
-/* RevoFX base PS5 GPU memory budgets: with frame generation stripped (-254 MiB FG pool, -64 MiB display buffers),
- * default trims only 512 MiB (0x185c00000 -> 0x165c00000 = 5724 MiB, +512 MiB over ViceFX) for both 2K & 4K FSR4.
- * Pure-2K mode (/data/viceFx/ps5-fg-revo-2k-only) drops 4K FSR4 chains (~140 MiB pool instead of ~286 MiB) and trims
- * only 384 MiB (0x185c00000 -> 0x16dc00000 = 5852 MiB, +640 MiB over ViceFX) with ~117 MiB safety headroom.
- * /data/viceFx/ps5-fg-patch-gpumem-1g restores the legacy -1024 MiB cut. */
+#include "../../src/display/revo_display_policy.h"
+#include "../../src/runtime/revo_guard.h"
+/* RevoFX V3.2 base PS5 GPU memory budgets & automatic 4K/2K display adaptation:
+ *   - 4K display plan: BALANCED 2240x1260 render -> 3840x2160 FSR4 FULL, trims 512 MiB (5724 MiB kept).
+ *   - 2K display plan: stock 2560x1440 Native AA compact VRAM, trims 384 MiB (5852 MiB kept).
+ *   - /data/viceFx/ps5-fg-patch-gpumem-1g remains an emergency -1024 MiB compatibility override. */
 static int g_gp_rcfg_loaded = 0;
 static int g_gp_rcfg_valid = 0;
 static struct revo_config g_gp_rcfg;
-static const struct revo_config *gp_rcfg(void) {
+static struct revo_display_caps g_gp_dcaps;
+static struct revo_display_plan g_gp_dplan;
+static int g_gp_safe_mode = 0;
+static void gp_ensure_plan(void) {
     if (!g_gp_rcfg_loaded) {
         g_gp_rcfg_loaded = 1;
         g_gp_rcfg_valid = (revo_cfg_load(REVO_CFG_PATH, &g_gp_rcfg) == 1);
+        revo_dcaps_defaults(&g_gp_dcaps);
+        (void)revo_dcaps_load(REVO_DCAPS_PATH, &g_gp_dcaps);
+        revo_display_resolve(&g_gp_dcaps, &g_gp_rcfg, &g_gp_dplan);
+        g_gp_safe_mode = revo_guard_exists(REVO_SAFE_MODE_PATH);
     }
+}
+static const struct revo_config *gp_rcfg(void) {
+    gp_ensure_plan();
     return g_gp_rcfg_valid ? &g_gp_rcfg : NULL;
+}
+static const struct revo_display_plan *gp_dplan(void) {
+    gp_ensure_plan();
+    return &g_gp_dplan;
 }
 static const uint8_t GP_MEM_ORIG_6236[8] = {0x00, 0x00, 0xc0, 0x85, 0x01, 0x00, 0x00, 0x00};
 static const uint8_t GP_MEM_HALF_5724[8] = {0x00, 0x00, 0xc0, 0x65, 0x01, 0x00, 0x00, 0x00};
@@ -53,13 +68,14 @@ static int gp_use_half_gpumem(void) {
     return stat("/data/viceFx/ps5-fg-patch-gpumem-1g", &st) != 0;
 }
 static int gp_use_2k_gpumem(void) {
-    struct stat st;
-    return gp_use_half_gpumem() && stat("/data/viceFx/ps5-fg-revo-2k-only", &st) == 0;
+    return gp_use_half_gpumem() && (gp_dplan()->use_4k_profile == 0);
 }
 static int gp_revo_fixed30(void) {
-    const struct revo_config *c = gp_rcfg();
-    if (c)
-        return c->refresh_mode == REVO_REF_FIXED_30;
+    gp_ensure_plan();
+    if (g_gp_safe_mode)
+        return 1;
+    if (g_gp_rcfg_valid)
+        return g_gp_rcfg.refresh_mode == REVO_REF_FIXED_30;
     struct stat st;
     return stat("/data/viceFx/ps5-fg-revo-fixed30", &st) == 0;
 }
@@ -322,6 +338,12 @@ static const struct gp_res_profile GP_RES_PROFILES[GP_RES_N] = {
  * multiple of 4 (31: 1984x1116, 32: 2048x1152). Returned as GP_RES_CUSTOM + NN; checked before the menu's rows. */
 #define GP_RES_CUSTOM 100
 static int gp_res_profile_want(void) {
+#if REVO_QUALITY_ONLY
+    gp_ensure_plan();
+    if (g_gp_safe_mode)
+        return 0; /* Safe Mode: stock 2560x1440 */
+    return gp_dplan()->use_4k_profile ? 1 /* BALANCED 2240x1260 */ : 0 /* stock 2560x1440 */;
+#else
     struct stat st;
     for (int nn = 27; nn <= 40; nn++) {
         char p[96];
@@ -341,6 +363,7 @@ static int gp_res_profile_want(void) {
     if (stat("/data/viceFx/ps5-fg-profile-720", &st) == 0)
         return 5;
     return 0;
+#endif
 }
 static int gp_apply_res_site(pid_t pid, uintptr_t base, uint32_t was, const uint8_t *was_orig, const uint8_t *tail,
                              size_t len, uint32_t scale_bits, const char *label) {
@@ -686,9 +709,32 @@ int one_patch_game(int pid) {
             }
         }
 #endif
+#if REVO_QUALITY_ONLY
+        if (g_gp_safe_mode &&
+            (gp_is_fov(id) || strcmp(id, "weather") == 0 || strcmp(id, "noblur") == 0 ||
+             strcmp(id, "skipintro") == 0 || strcmp(id, "novignette") == 0 || strcmp(id, "nodarkedges") == 0)) {
+            if (want[i] && !said)
+                out("game patches: Safe Mode active - skipping \"%s\"\n", GP_NOW[i].name);
+            want[i] = 0;
+            continue;
+        }
+        if (strcmp(id, "noblur") == 0) {
+            const struct revo_config *rc = gp_rcfg();
+            if (rc)
+                want[i] = (rc->motion_blur == 0) ? 1 : 0;
+        } else if (strcmp(id, "skipintro") == 0) {
+            const struct revo_config *rc = gp_rcfg();
+            if (rc)
+                want[i] = (rc->skip_intro != 0) ? 1 : 0;
+        } else if (strcmp(id, "fpscounter") == 0) {
+            const struct revo_config *rc = gp_rcfg();
+            if (rc)
+                want[i] = (rc->perf_overlay == REVO_POVL_GAME_FPS) ? 1 : 0;
+        }
+#endif
         if (gp_is_builtin(id)) {
 #if REVO_QUALITY_ONLY
-            /* RevoFX V2.1: single-source-of-truth opt-out for vignette/dark edges (revo-vig-on) and weather. */
+            /* RevoFX V3.2: single-source-of-truth opt-out for vignette/dark edges and weather. */
             if (strcmp(id, "novignette") == 0 || strcmp(id, "nodarkedges") == 0) {
                 if (gp_revo_vig_on() || gp_on("novignette-off") || gp_on("nodarkedges-off")) {
                     if (!said)
@@ -697,8 +743,7 @@ int one_patch_game(int pid) {
                 } else if (!want[i]) {
                     want[i] = 1;
                     if (!said)
-                        out("game patches: \"%s\" on by default (/data/viceFx/ps5-fg-revo-vig-on restores original)\n",
-                            GP_NOW[i].name);
+                        out("game patches: \"%s\" on by default\n", GP_NOW[i].name);
                 }
             } else if (strcmp(id, "weather") == 0) {
                 const struct revo_config *rc = gp_rcfg();
@@ -712,19 +757,6 @@ int one_patch_game(int pid) {
                     if (!said)
                         out("game patches: \"%s\" on by default\n", GP_NOW[i].name);
                 }
-            } else if (strcmp(id, "noblur") == 0) {
-                const struct revo_config *rc = gp_rcfg();
-                if (rc) {
-                    want[i] = (rc->motion_blur == 0) ? 1 : 0;
-                }
-            } else if (strcmp(id, "skipintro") == 0) {
-                const struct revo_config *rc = gp_rcfg();
-                if (rc)
-                    want[i] = (rc->skip_intro != 0) ? 1 : 0;
-            } else if (strcmp(id, "fpscounter") == 0) {
-                const struct revo_config *rc = gp_rcfg();
-                if (rc)
-                    want[i] = (rc->perf_overlay == REVO_POVL_GAME_FPS) ? 1 : 0;
             }
 #else
             char off[32];
@@ -841,7 +873,9 @@ int one_patch_game(int pid) {
         const int mem_2k = 0;
         const int half_mem = 0;
 #endif
-        uint32_t orig = 0, already = 0;
+        uint32_t orig = 0, already = 0, conflict = 0;
+        uint32_t first_conflict_idx = 0, first_conflict_addr = 0;
+        uint8_t first_conflict_bytes[4] = {0, 0, 0, 0};
         for (uint32_t l = 0; l < p->nlines; l++) {
             const struct gp_line *ln = &p->lines[l];
             const uint8_t *want_bytes = ln->patch;
@@ -851,16 +885,48 @@ int one_patch_game(int pid) {
             else if (half_mem && ln->len == 8 && memcmp(ln->orig, GP_MEM_ORIG_6236, 8) == 0)
                 want_bytes = GP_MEM_HALF_5724;
 #endif
-            if (rd((pid_t)pid, base + ln->addr - GP_BASE, cur, ln->len) != 0)
+            if (rd((pid_t)pid, base + ln->addr - GP_BASE, cur, ln->len) != 0) {
+                conflict++;
                 break;
+            }
+#if REVO_QUALITY_ONLY
+            const int cls = revo_patch_classify_site(cur, ln->orig, want_bytes, ln->len, gp_alt_in_place(ln, cur));
+            if (cls == REVO_PATCH_MATCH_ORIG)
+                orig++;
+            else if (cls == REVO_PATCH_ALREADY)
+                already++;
+            else {
+                if (conflict == 0) {
+                    first_conflict_idx = l;
+                    first_conflict_addr = ln->addr - GP_BASE;
+                    memcpy(first_conflict_bytes, cur, ln->len < 4u ? ln->len : 4u);
+                }
+                conflict++;
+            }
+#else
             orig += memcmp(cur, ln->orig, ln->len) == 0;
             already += memcmp(cur, want_bytes, ln->len) == 0 || gp_alt_in_place(ln, cur);
+#endif
         }
         const char *what;
+#if REVO_QUALITY_ONLY
+        const int verdict = revo_patch_plan_verdict(p->nlines, orig, already, conflict);
+        if (verdict == REVO_PATCH_PLAN_ALREADY)
+            what = "already in place";
+        else if (verdict == REVO_PATCH_PLAN_CONFLICT_SKIP) {
+            if (conflict > 0)
+                out("game patches: conflict guard skipped %s at site #%u (rva %#x, bytes %02x %02x %02x %02x)\n",
+                    p->id, first_conflict_idx, first_conflict_addr,
+                    first_conflict_bytes[0], first_conflict_bytes[1],
+                    first_conflict_bytes[2], first_conflict_bytes[3]);
+            what = "SKIPPED: the game's bytes differ (another build or another patch)";
+        }
+#else
         if (already == p->nlines)
             what = "already in place";
         else if (orig + already != p->nlines)
             what = "SKIPPED: the game's bytes differ (another build or another patch)";
+#endif
         else {
             /* each line not in place yet, in pieces of at most 64 bytes (up_write: wr() refuses more - the Field of
              * view's 302-byte code line failed whole while its 8-byte hooks went in, and the game jumped into empty

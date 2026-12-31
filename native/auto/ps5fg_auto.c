@@ -366,11 +366,11 @@ int main(void) {
         char nmsg[256];
         if (g_web.active && g_web.addr[0])
             snprintf(nmsg, sizeof(nmsg),
-                     "RevoFX V2.3 ready%s.\nWebUI: http://%s/?k=%s",
+                     "RevoFX V3.2 ready%s.\nWebUI: http://%s/?k=%s",
                      was_off ? " (Auto-launch ON again)" : "", g_web.addr, g_web.key);
         else
             snprintf(nmsg, sizeof(nmsg),
-                     "RevoFX V2.3 ready%s.\nLaunch GTA VI whenever you like.",
+                     "RevoFX V3.2 ready%s.\nLaunch GTA VI whenever you like.",
                      was_off ? " (Auto-launch ON again)" : "");
         notify(nmsg);
     }
@@ -398,6 +398,16 @@ int main(void) {
                 nap(2);
             continue;
         }
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        const int safe_mode = revo_safe_boot_begin(REVO_SAFE_MARKER_PATH, REVO_SAFE_MODE_PATH);
+        if (exists(GUARD))
+            (void)unlink(GUARD);
+        if (safe_mode) {
+            logf_("cycle %u: previous launch crashed early - entering SAFE MODE (native REVO-FX Settings stays open)\n",
+                  cycle);
+            notify("RevoFX Safe Mode: last launch crashed early.\nNative REVO-FX Settings stays open so you can adjust or reset.");
+        }
+#else
         if (exists(GUARD)) {
             (void)unlink(GUARD);
             logf_("cycle %u: the last session loaded frame generation but ended before it ran properly - this launch "
@@ -411,6 +421,7 @@ int main(void) {
                 nap(2);
             continue;
         }
+#endif
         (void)unlink(RUN_LOG); /* this session's counters only */
         const pid_t armed = lock_owner(ARMED_LOCK, NULL);
         if (armed > 0 && armed != getpid()) {
@@ -454,6 +465,7 @@ int main(void) {
         int loaded = 0, healthy = 0, off = 0;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
         int launch_wrote = 0;
+        const time_t start_t = time(NULL);
 #endif
         while (find_game() == pid) {
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
@@ -463,17 +475,21 @@ int main(void) {
             if (!loaded && file_has(LOADER_LOG, "module loader returned 0")) {
                 loaded = 1;
                 touch(GUARD);
-                logf_("cycle %u: RevoFX loaded (300-frame health guard active)\n", cycle);
+                logf_("cycle %u: RevoFX loaded (300-frame / 90s Safe Start guard active%s)\n",
+                      cycle, safe_mode ? ", SAFE MODE" : "");
             }
             if (loaded && !healthy) {
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
                 const long r = run_flips();
-                if (revo_launch_healthy(r)) {
+                const uint64_t elapsed_s = (uint64_t)(time(NULL) >= start_t ? time(NULL) - start_t : 0);
+                if (revo_safe_boot_healthy(r, elapsed_s)) {
                     healthy = 1;
                     off = 1;
                     g_web_healthy = 1;
                     (void)unlink(GUARD);
-                    logf_("cycle %u: RevoFX healthy (%ld real frames >= %ld)\n", cycle, r, REVO_HEALTHY_FRAMES);
+                    revo_safe_boot_clear(REVO_SAFE_MARKER_PATH, safe_mode ? NULL : REVO_SAFE_MODE_PATH);
+                    logf_("cycle %u: RevoFX healthy (%ld real frames, %llus elapsed)\n",
+                          cycle, r, (unsigned long long)elapsed_s);
                 }
 #else
                 /* generation switched off in the menu (gens0): no generated frames is expected, so judge the session
@@ -497,8 +513,12 @@ int main(void) {
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
         if (revo_launch_unhealthy(launch_wrote, loaded, healthy)) {
             touch(GUARD);
-            logf_("cycle %u: RevoFX unhealthy exit (launch_wrote=%d loaded=%d healthy=%d) - next launch skips once\n",
+            /* Leave REVO_SAFE_MARKER_PATH intact so next launch auto-enters Safe Mode. */
+            (void)revo_guard_touch_sync(REVO_SAFE_MARKER_PATH);
+            logf_("cycle %u: RevoFX unhealthy exit (launch_wrote=%d loaded=%d healthy=%d) - next launch enters Safe Mode\n",
                   cycle, launch_wrote, loaded, healthy);
+        } else {
+            revo_safe_boot_clear(REVO_SAFE_MARKER_PATH, REVO_SAFE_MODE_PATH);
         }
 #endif
         g_web_game_running = 0;

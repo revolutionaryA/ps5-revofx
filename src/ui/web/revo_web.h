@@ -140,7 +140,7 @@ static const char k_revo_web_html[] =
     "['language','界面语言','Language',['跟随游戏','简体中文','English'],['Follow Game','简体中文','English'],2,'仅影响RevoFX界面语言','RevoFX UI language only',0]];"
     "const UN=[['自动','FSR4 FULL','FSR4 SOLIZ','游戏 TAA','关闭'],['Auto','FSR4 FULL','FSR4 SOLIZ','Game TAA','Off']];"
     "const ST=[['已生效','已自动保存','正在应用','下次启动生效','当前不可用','当前设备不支持','正在加载','保存失败','应用失败','已恢复默认设置'],['Applied','Saved','Applying','Restart Required','Unavailable','Unsupported','Loading','Save Failed','Apply Failed','Defaults Restored']];"
-    "const LOGS=['hitch','vrr','cache','budget','run','fsr4','loader','auto'];let cur='hitch',G=0;"
+    "const LOGS=['hitch','vrr','cache','budget','watersun','run','fsr4','loader','auto'];let cur='hitch',G=0;"
     "let K=new URLSearchParams(location.search).get('k')||localStorage.getItem('rk')||'';"
     "if(K)localStorage.setItem('rk',K);"
     "function savePin(){K=document.getElementById('pin').value.trim();localStorage.setItem('rk',K);refresh();}"
@@ -183,10 +183,15 @@ static const char k_revo_web_html[] =
     "document.getElementById('st').innerHTML=G?'<span class=ok>IN GAME</span>':'IDLE';"
     "const pick=UN[en][c.upscaling||0]||'-',eff=UN[en][s.effective_upscaling!=null?s.effective_upscaling:1]||'-';"
     "const stt=(ST[en][s.status_code]||ST[en][0]);"
-    "const lines=['RevoFX V'+d.version+' · rev '+(c.revision||0)+' · '+stt+' · '+(d.healthy?'HEALTHY':'PENDING'),"
+    "const hw=['--','FIXED','VRR'][s.vrr_hw||0]||'--',ws=['OFF','SCANNING','ACTIVE','PARTIAL','--'][s.watersun!=null?s.watersun:4]||'--';"
+    "const gpu=s.fsr4_gpu_us?(s.fsr4_gpu_us/1000).toFixed(2)+'ms':'--';"
+    "const gb=(s.gpu_busy_pct!=null&&s.gpu_busy_pct>=0)?s.gpu_busy_pct+'%':'--';"
+    "const vr=s.vram_budget_mib?(s.vram_used_mib+'/'+s.vram_budget_mib+'MiB'):'--';"
+    "const lines=['RevoFX V'+d.version+(s.safe_mode?' [SAFE MODE]':'')+' · rev '+(c.revision||0)+' · '+stt+' · '+(d.healthy?'HEALTHY':'PENDING'),"
     "(en?'Upscale: ':'超分: ')+pick+' -> '+eff,"
-    "'Res: '+(s.render_w||'-')+'x'+(s.render_h||'-')+' -> '+(s.output_w||'-')+'x'+(s.output_h||'-')+' @ '+(s.display_hz||'-')+'Hz HDR:'+(s.hdr?'ON':'OFF')+' VRR:'+(s.vrr?'ON':'OFF'),"
-    "'FPS: '+(s.real_fps_x10?(s.real_fps_x10/10).toFixed(1):'-')+' · P95 '+(s.p95_ft_us?(s.p95_ft_us/1000).toFixed(1):'-')+'ms · P99 '+(s.p99_ft_us?(s.p99_ft_us/1000).toFixed(1):'-')+'ms',"
+    "'Res: '+(s.render_w||'-')+'x'+(s.render_h||'-')+' -> '+(s.output_w||'-')+'x'+(s.output_h||'-')+' @ '+(s.display_hz||'-')+'Hz HDR:'+(s.hdr?'ON':'OFF')+' HW-VRR:'+hw,"
+    "'FPS: '+(s.real_fps_x10?(s.real_fps_x10/10).toFixed(1):'--')+' · GPU '+gpu+' ('+gb+') · VRAM '+vr+' · P95 '+(s.p95_ft_us?(s.p95_ft_us/1000).toFixed(1):'--')+'ms · P99 '+(s.p99_ft_us?(s.p99_ft_us/1000).toFixed(1):'--')+'ms',"
+    "'WaterSun: '+ws+' · '+(d.watersun||'watersun: -'),"
     "(d.vrr||'vrr: -'),(d.cache||'cache: -'),(d.budget||'budget: -'),(d.hitch||'hitch: -')];"
     "document.getElementById('sum').textContent=lines.join('\\n');renderCfg(d);"
     "document.getElementById('dl').href='/report.zip?k='+encodeURIComponent(K);"
@@ -499,8 +504,8 @@ static inline void revo_web_build_state(struct revo_web *w, struct revo_web_clie
                                         int game_running, int healthy, int64_t now) {
     revo_web_sync_cfg_disk(w);
 
-    char p[256], hraw[384], rraw[384], braw[256], craw[256], vraw[256], sjson[768];
-    char hesc[512], resc[512], besc[384], cesc[384], vesc[384];
+    char p[256], hraw[384], rraw[384], braw[256], craw[256], vraw[256], wsraw[128], sjson[896];
+    char hesc[512], resc[512], besc[384], cesc[384], vesc[384], wsesc[192];
 
     struct revo_vrr_status vst;
     memset(&vst, 0, sizeof(vst));
@@ -537,6 +542,10 @@ static inline void revo_web_build_state(struct revo_web *w, struct revo_web_clie
     }
     revo_web_json_esc(craw, cesc, sizeof(cesc));
 
+    snprintf(p, sizeof(p), "%s/ps5-framegen-logs/ps5-revo-watersun.txt", w->base_dir);
+    revo_web_read_first_line(p, wsraw, sizeof(wsraw));
+    revo_web_json_esc(wsraw, wsesc, sizeof(wsesc));
+
     revo_web_read_first_line(w->status_path, sjson, sizeof(sjson));
     if (sjson[0] != '{')
         snprintf(sjson, sizeof(sjson), "{}");
@@ -544,13 +553,13 @@ static inline void revo_web_build_state(struct revo_web *w, struct revo_web_clie
     size_t pos = 0;
     int n = snprintf(
         cl->body, sizeof(cl->body),
-        "{\"version\":\"3.1\",\"game_running\":%d,\"healthy\":%d,\"port\":%d,"
+        "{\"version\":\"3.2\",\"game_running\":%d,\"healthy\":%d,\"port\":%d,"
         "\"vrr\":\"%s\",\"vrr_active\":%d,\"vrr_even\":%d,\"vrr_off\":%d,"
-        "\"cache\":\"%s\",\"budget\":\"%s\",\"hitch\":\"%s\",\"run\":\"%s\","
+        "\"cache\":\"%s\",\"budget\":\"%s\",\"watersun\":\"%s\",\"hitch\":\"%s\",\"run\":\"%s\","
         "\"status\":%s,\"config\":{\"schema_version\":%u,\"revision\":%llu",
         game_running ? 1 : 0, healthy ? 1 : 0, w->port,
         vesc, vst.lfc_active ? 1 : 0, vst.lfc_even ? 1 : 0, vst.lfc_off ? 1 : 0,
-        cesc, besc, hesc, resc, sjson,
+        cesc, besc, wsesc, hesc, resc, sjson,
         (unsigned)w->cfg.schema_version, (unsigned long long)w->cfg.revision);
     if (n > 0)
         pos = (size_t)n < sizeof(cl->body) ? (size_t)n : sizeof(cl->body) - 1;
@@ -571,9 +580,10 @@ static inline void revo_web_build_state(struct revo_web *w, struct revo_web_clie
 }
 
 static inline const char *revo_web_log_file(const char *tag) {
-    if (strcmp(tag, "hitch") == 0)  return "ps5-revo-hitch.txt";
-    if (strcmp(tag, "cache") == 0)  return "ps5-revo-cache.txt";
-    if (strcmp(tag, "budget") == 0) return "ps5-revo-budget.txt";
+    if (strcmp(tag, "hitch") == 0)    return "ps5-revo-hitch.txt";
+    if (strcmp(tag, "cache") == 0)    return "ps5-revo-cache.txt";
+    if (strcmp(tag, "budget") == 0)   return "ps5-revo-budget.txt";
+    if (strcmp(tag, "watersun") == 0) return "ps5-revo-watersun.txt";
     if (strcmp(tag, "run") == 0)    return "ps5-lsfg-run.txt";
     if (strcmp(tag, "fsr4") == 0)   return "ps5-fsr4-f4.txt";
     if (strcmp(tag, "loader") == 0) return "ps5-fg-loader.txt";

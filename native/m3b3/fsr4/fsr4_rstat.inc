@@ -730,6 +730,10 @@ static void rstat_tick(char *out, size_t cap)
     K.gb_pct = S.last_gb;
     /* F5f: the stats bar's GPU NN% only (the status line's keys stay as they are: OnionHEN Mod's reader) */
     __atomic_store_n(&g_rs_busy_pct, S.last_busy_ok ? (int)S.last_busy : -1, __ATOMIC_RELEASE);
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    __atomic_store_n(&g_revo_live_gpu_us, S.last_gpu_ok ? S.last_gpu * 10u : 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_revo_live_gpu_busy, S.last_busy_ok ? (int)S.last_busy : -1, __ATOMIC_RELEASE);
+#endif
     rs_format_keys(out, cap, &K);
     rs_minute_log(now_t);
 }

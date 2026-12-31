@@ -45,6 +45,9 @@
 #include "proc_write.h"
 #include "revo_guard.h" /* RevoFX V1.1: exit write fence + multi-thread stop hold verification */
 #include "revo_budget.h" /* RevoFX V2.2: real GTA VI GPU VRAM budget telemetry (read-only + warning) */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+#include "../../src/graphics/revo_watersun.h" /* RevoFX V3.2: built-in Water Sun Fix (GPL-3.0, Diner0l) */
+#endif
 #if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
 #include "lsfg_cache.h" /* LSFG 3.3 (12-21): the player's DXBC-only Lossless.dll -> a SPIR-V cache (native/dxbc2spv) */
 #endif
@@ -1124,6 +1127,32 @@ int main(void) {
 #else
         step("Frame generation did not start.\nClose the game and try again; the log in /data/viceFx/ps5-framegen-logs says why.");
 #endif
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY && !ONE_60
+    /* RevoFX V3.2: gentle background Water Sun Fix state (GPL-3.0-or-later, Diner0l/GTA6-Water-Sun-Fix).
+     * Scans GPU shader heaps in small 1 MiB slices after game startup, writes HIGH dword before LOW dword
+     * (never tearing an 8-byte SDWA instruction), and publishes status to ps5-revo-watersun.txt. */
+    static struct {
+        int active_on;
+        int state;
+        int window;
+        uint64_t cursor;
+        uint32_t nhits;
+        uint32_t fixed;
+        uint32_t scans;
+        struct revo_ws_hit hits[REVO_WATERSUN_MAX_HITS];
+        uint8_t *buf;
+    } g_ws = {0};
+    const int ws_disabled = revo_guard_exists(REVO_WATERSUN_OFF_FILE) || revo_guard_exists(REVO_SAFE_MODE_PATH);
+    g_ws.active_on = (!ws_disabled && (r == 0 || r == 5)) ? 1 : 0;
+    g_ws.state = ws_disabled ? REVO_WS_OFF : REVO_WS_SCANNING;
+    g_ws.window = 0;
+    g_ws.cursor = REVO_WS_PRI_START;
+    {
+        char wsbuf[128];
+        const size_t wn = revo_ws_format_status(g_ws.state, 0u, 0u, wsbuf, sizeof(wsbuf));
+        (void)revo_write_atomic_text(REVO_WATERSUN_STATUS_FILE, wsbuf, wn);
+    }
+#endif
 #if !ONE_60 /* the 30->60 module has no overlay */
     if (r == 0 || r == 5)
         sensors_start(pid);
@@ -1232,26 +1261,101 @@ int main(void) {
         nl_finish(&g_nl, 1); /* the log goes on until the game closes */
     }
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY && !ONE_60
-    if (g_rb_addrs.valid && !g_nl.on && !m3b3c_sbx_held()) {
+    if (g_ws.active_on || (g_rb_addrs.valid && !g_nl.on && !m3b3c_sbx_held())) {
         drop_armed_lock();
+        const size_t WS_CH = (1u << 20);
+        uint32_t tick = 0u;
         while (proc_stopped(pid) >= 0) {
-            uint64_t in_use = 0, budget = 0;
-            uint8_t on = 0, refused = 0;
-            if (rd(pid, g_rb_addrs.in_use_va, &in_use, 8) == 0 &&
-                rd(pid, g_rb_addrs.budget_va, &budget, 8) == 0 &&
-                rd(pid, g_rb_addrs.on_va, &on, 1) == 0 &&
-                rd(pid, g_rb_addrs.refused_va, &refused, 1) == 0) {
-                (void)revo_budget_update(&g_rb_state, in_use, budget, on, refused);
-                char bbuf[192];
-                const size_t bn = revo_budget_format(&g_rb_state, bbuf, sizeof(bbuf));
-                const int bfd = open(REVO_BUDGET_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0777);
-                if (bfd >= 0 && bn > 0) {
-                    (void)!write(bfd, bbuf, bn);
-                    close(bfd);
-                    (void)rename(REVO_BUDGET_FILE ".tmp", REVO_BUDGET_FILE);
+            if (g_rb_addrs.valid && (tick % 4u) == 0u) {
+                uint64_t in_use = 0, budget = 0;
+                uint8_t on = 0, refused = 0;
+                if (rd(pid, g_rb_addrs.in_use_va, &in_use, 8) == 0 &&
+                    rd(pid, g_rb_addrs.budget_va, &budget, 8) == 0 &&
+                    rd(pid, g_rb_addrs.on_va, &on, 1) == 0 &&
+                    rd(pid, g_rb_addrs.refused_va, &refused, 1) == 0) {
+                    (void)revo_budget_update(&g_rb_state, in_use, budget, on, refused);
+                    char bbuf[192];
+                    const size_t bn = revo_budget_format(&g_rb_state, bbuf, sizeof(bbuf));
+                    (void)revo_write_atomic_text(REVO_BUDGET_FILE, bbuf, bn);
                 }
             }
-            sleep_ms(2000);
+            if (g_ws.active_on && g_ws.state == REVO_WS_SCANNING && tick >= 20u) {
+                if (!g_ws.buf)
+                    g_ws.buf = (uint8_t *)malloc(WS_CH + 32u);
+                if (g_ws.buf) {
+                    const uint64_t w_end = (g_ws.window == 0) ? REVO_WS_PRI_END : REVO_WS_ALL_END;
+                    for (int slice = 0; slice < 16 && g_ws.cursor < w_end; slice++) {
+                        uint64_t x = g_ws.cursor;
+                        g_ws.cursor += WS_CH;
+                        if (g_ws.window == 1 && x >= REVO_WS_PRI_START && x < REVO_WS_PRI_END)
+                            continue;
+                        if (rd(pid, (uintptr_t)x, g_ws.buf, WS_CH + 32u) != 0) {
+                            if (rd(pid, (uintptr_t)x, g_ws.buf, WS_CH) != 0)
+                                continue;
+                            memset(g_ws.buf + WS_CH, 0, 32u);
+                        }
+                        (void)revo_ws_scan_chunk(g_ws.buf, WS_CH, WS_CH + 32u, x,
+                                                 g_ws.hits, &g_ws.nhits, REVO_WATERSUN_MAX_HITS);
+                    }
+                    uint32_t seen_mask = 0u;
+                    for (uint32_t h = 0u; h < g_ws.nhits; h++)
+                        seen_mask |= (1u << g_ws.hits[h].kind);
+                    uint32_t nuniq = 0u;
+                    for (uint32_t k = 0u; k < REVO_WATERSUN_NSITES; k++)
+                        if (seen_mask & (1u << k))
+                            nuniq++;
+                    if (nuniq == REVO_WATERSUN_NSITES || g_ws.cursor >= w_end) {
+                        if (nuniq < REVO_WATERSUN_NSITES && g_ws.window == 0) {
+                            g_ws.window = 1;
+                            g_ws.cursor = REVO_WS_ALL_START;
+                        } else {
+                            uint32_t fixed = 0u;
+                            for (uint32_t h = 0u; h < g_ws.nhits; h++) {
+                                uint8_t cur[8] = {0};
+                                const int k = g_ws.hits[h].kind;
+                                const uint64_t va = g_ws.hits[h].va;
+                                if (rd(pid, (uintptr_t)va, cur, 8u) != 0)
+                                    continue;
+                                const int st = revo_ws_classify_bytes(k, cur);
+                                if (st == 1) {
+                                    fixed++;
+                                } else if (st == 0) {
+                                    /* HIGH dword (+4) FIRST, then LOW dword (+0) to prevent torn exec-mask writes */
+                                    if (wr(pid, (uintptr_t)(va + 4u), REVO_WS_DEFS[k].patch + 4u, 4u) == 0 &&
+                                        wr(pid, (uintptr_t)va, REVO_WS_DEFS[k].patch, 4u) == 0 &&
+                                        rd(pid, (uintptr_t)va, cur, 8u) == 0 &&
+                                        revo_ws_classify_bytes(k, cur) == 1) {
+                                        fixed++;
+                                        out("watersun: fixed %s at %#llx\n",
+                                            REVO_WS_DEFS[k].name, (unsigned long long)va);
+                                    }
+                                }
+                            }
+                            g_ws.fixed = fixed;
+                            if (nuniq == REVO_WATERSUN_NSITES && fixed >= nuniq)
+                                g_ws.state = REVO_WS_ACTIVE;
+                            else if (fixed > 0u)
+                                g_ws.state = REVO_WS_PARTIAL;
+                            else
+                                g_ws.state = REVO_WS_NOT_FOUND;
+                            char wsbuf[128];
+                            const size_t wn = revo_ws_format_status(g_ws.state, nuniq, fixed, wsbuf, sizeof(wsbuf));
+                            (void)revo_write_atomic_text(REVO_WATERSUN_STATUS_FILE, wsbuf, wn);
+                            out("%s", wsbuf);
+                            if (g_ws.buf) {
+                                free(g_ws.buf);
+                                g_ws.buf = NULL;
+                            }
+                        }
+                    }
+                }
+            }
+            tick++;
+            sleep_ms(500);
+        }
+        if (g_ws.buf) {
+            free(g_ws.buf);
+            g_ws.buf = NULL;
         }
     }
 #endif

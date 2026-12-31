@@ -255,6 +255,13 @@ static void ul_apply_after(uint64_t a, uint64_t b)
 /* the wanted mode from the switches (the worker's switch cache) */
 static uint32_t ul_switch_mode(void)
 {
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    /* V3.2 automatic 4K / 2K adaptation: zero manual resolution flags, zero DRS.
+     * 4K plan uses boot 2240x1260 render -> 3840x2160 post chain (UL_KEEP | UL_OUT4K).
+     * 2K plan uses boot 2560x1440 Native AA (UL_KEEP). */
+    const bool out4k = g_ul_out_ok && (__atomic_load_n(&g_revo_live_use_4k, __ATOMIC_ACQUIRE) != 0);
+    return (uint32_t)UL_KEEP | (out4k ? (uint32_t)UL_OUT4K : 0u);
+#else
     uint32_t r = sw_on(UL_FLAG_720) ? UL_720 : sw_on(UL_FLAG_1080) ? UL_1080 : UL_KEEP;
 #if G6_FSR4_F4
     /* F4q: the staged route's own render (step 1 of 1440p -> 4K at a launch with no upscale step), and the 4K gate */
@@ -271,6 +278,7 @@ static uint32_t ul_switch_mode(void)
      * so the game's TAA has an upscale step (called only while the hook is in; OFF forces UL_KEEP in ul_poll) */
     const bool up1440 = g_ul_out_ok && !out4k && g_ul_boot_s94 != UL_POST_1440;
     return r | (out4k ? UL_OUT4K : 0u) | (up1440 ? UL_OUT1440 : 0u);
+#endif
 }
 
 /* slot 10 <- ptr, over the pointer expected there (the RELRO page lifted for the store); false: not written */
@@ -409,8 +417,12 @@ static void ul_install(void)
     out_ok = out_ok && !fg_holds;
     const bool revo_2k_only = false;
 #elif G6_FSR4_F4 && defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    /* RevoFX 2K-only VRAM boost: read here too so init order vs f4_defer does not matter. */
-    const bool revo_2k_only = sw_on("/data/viceFx/ps5-fg-revo-2k-only");
+    /* RevoFX V3.2 automatic 4K/2K VRAM layout (and Safe Mode): zero manual 2k-only switch needed. */
+    struct revo_display_plan dp;
+    revo_display_boot_plan(REVO_CFG_PATH, REVO_DCAPS_PATH, NULL, NULL, &dp);
+    const bool safe_now = __atomic_load_n(&g_revo_safe_mode, __ATOMIC_ACQUIRE) != 0;
+    const bool revo_2k_only = (dp.use_4k_profile == 0) || safe_now;
+    __atomic_store_n(&g_revo_live_use_4k, revo_2k_only ? 0 : 1, __ATOMIC_RELEASE);
     out_ok = out_ok && !revo_2k_only;
     const bool fg_asked = false;
 #else

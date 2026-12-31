@@ -50,6 +50,7 @@
 #include "../../../src/ui/locale/revo_locale.h"
 #include "../../m3b3/revo_stab.h"
 #include "../../m3b3/menu_draw.h"
+#include "../../../src/graphics/revo_watersun.h"
 
 static int g_fails = 0;
 static int g_checks = 0;
@@ -1182,6 +1183,216 @@ static void test_revo_display_policy(void)
     CHECK(plan.sharpness_available == 0 && plan.texture_detail_available == 0, "OFF disables sharpness and LOD");
 }
 
+static uint64_t g_ws_wr_vas[8];
+static uint32_t g_ws_wr_cnt = 0u;
+static uint8_t g_ws_mock[64];
+static uint64_t g_ws_base = 0x1068001000ull;
+
+static int mock_ws_rd(uint64_t va, void *dst, size_t n, void *)
+{
+    if (va < g_ws_base || va + n > g_ws_base + sizeof(g_ws_mock))
+        return -1;
+    memcpy(dst, g_ws_mock + (va - g_ws_base), n);
+    return 0;
+}
+
+static int mock_ws_wr(uint64_t va, const void *src, size_t n, void *)
+{
+    if (va < g_ws_base || va + n > g_ws_base + sizeof(g_ws_mock))
+        return -1;
+    if (g_ws_wr_cnt < 8u)
+        g_ws_wr_vas[g_ws_wr_cnt++] = va;
+    memcpy(g_ws_mock + (va - g_ws_base), src, n);
+    return 0;
+}
+
+static void test_v32_round2(void)
+{
+    /* 1. Display caps persistence & VideoOut probe matrix */
+    char dt[] = "/tmp/revofx-v32-XXXXXX";
+    char *dir = mkdtemp(dt);
+    CHECK(dir != NULL, "mkdtemp for v3.2 test");
+    if (!dir)
+        return;
+    char dcp[320], cfp[320];
+    snprintf(dcp, sizeof(dcp), "%s/revo-display-caps.cfg", dir);
+    snprintf(cfp, sizeof(cfp), "%s/revofx.cfg", dir);
+
+    struct revo_display_caps dc = {};
+    revo_dcaps_defaults(&dc);
+    CHECK(dc.has_4k120 == 1 && dc.current_w == 3840u, "dcaps defaults to 4K120");
+    CHECK(revo_dcaps_from_videoout(&dc, 100u, 100u, 60u, 0, 0) == 0, "invalid resolution rejected");
+    CHECK(revo_dcaps_from_videoout(&dc, 3840u, 2160u, 60u, 0, 0) == 1 &&
+              dc.has_4k60 == 1 && dc.has_4k120 == 0 && dc.current_hz == 60u,
+          "4K60 probe clears has_4k120");
+    dc.has_1440p120 = 1;
+    CHECK(revo_dcaps_from_videoout(&dc, 2560u, 1440u, 120u, 1, 1) == 1 &&
+              dc.has_4k60 == 1 && dc.has_4k120 == 0 && dc.has_1440p120 == 1,
+          "prefer_hfr preserves 4K60+1440p120 conflict metadata");
+    CHECK(revo_dcaps_save_atomic(dcp, &dc) == 0, "dcaps atomic save");
+    struct revo_display_caps dc2 = {};
+    CHECK(revo_dcaps_load(dcp, &dc2) == 1 && dc2.has_4k60 == 1 && dc2.has_4k120 == 0 &&
+              dc2.has_1440p120 == 1 && dc2.current_w == 2560u,
+          "dcaps load round-trip");
+    struct revo_config cfg = {};
+    struct revo_display_plan dp = {};
+    revo_cfg_defaults(&cfg);
+    cfg.prefer_hfr = 1;
+    CHECK(revo_cfg_save_atomic(cfp, &cfg) == 0, "cfg save for boot plan");
+    revo_display_boot_plan(cfp, dcp, NULL, NULL, &dp);
+    CHECK(dp.use_4k_profile == 0 && dp.target_hz == 120u && dp.render_w == 2560u && dp.is_native_aa == 1,
+          "boot plan resolves 1440p120 Native AA when conflict+prefer_hfr");
+
+    /* Pure 2K60 display without prefer_hfr clears 4K flags */
+    CHECK(revo_dcaps_from_videoout(&dc, 2560u, 1440u, 60u, 0, 0) == 1 &&
+              dc.has_4k60 == 0 && dc.has_4k120 == 0 && dc.has_1440p60 == 1,
+          "pure 2K60 display clears 4K flags");
+
+    /* Corrupt dcaps falls back to defaults */
+    FILE *bad = fopen(dcp, "wb");
+    if (bad) { fputs("schema=99\ncurrent_w=10\n", bad); fclose(bad); }
+    CHECK(revo_dcaps_load(dcp, &dc2) == -1 && dc2.current_w == 3840u && dc2.has_4k120 == 1,
+          "corrupt dcaps restores defaults");
+    (void)unlink(dcp);
+    (void)unlink(cfp);
+
+    /* 2. Exact nominal refresh snapping */
+    const double n59 = 60000.0 / 1001.0;
+    const double n119 = 120000.0 / 1001.0;
+    CHECK(fabs(revo_pace_snap_hz(59.93) - n59) < 1e-6, "59.93 snaps to 59.94006");
+    CHECK(fabs(revo_pace_snap_hz(60.04) - 60.0) < 1e-6, "60.04 snaps to 60.000");
+    CHECK(fabs(revo_pace_snap_hz(119.86) - n119) < 1e-6, "119.86 snaps to 119.88012");
+    CHECK(fabs(revo_pace_snap_hz(120.06) - 120.0) < 1e-6, "120.06 snaps to 120.000");
+    CHECK(fabs(revo_pace_snap_hz(75.0) - 75.0) < 1e-6, "out-of-band 75.0 untouched");
+    CHECK(revo_pace_vblank_ticks(1200000000ull, 120.05) == 10000000ull, "exact 120Hz vblank ticks");
+    CHECK(revo_pace_vblank_ticks(1200000000ull, 0.0) == 0ull, "0 Hz vblank ticks returns 0");
+
+    /* 3. Hardware VRR flip-interval quantization detector */
+    struct revo_vrr_meas vm = {};
+    const uint64_t hz_t = 1000000ull; /* 1 tick = 1 us */
+    uint64_t t = 1000000ull;
+    for (int i = 0; i < 32; i++)
+    {
+        t += (uint64_t)(33333 + (i % 3) * 10); /* quantized to 4 * 8.333 ms */
+        (void)revo_vrr_meas_sample(&vm, t, hz_t, 120.0);
+    }
+    CHECK(vm.state == REVO_VRR_HW_FIXED && vm.quant_pct >= 85u, "quantized 120Hz flips classified FIXED");
+    revo_vrr_meas_reset(&vm);
+    t = 1000000ull;
+    static const uint32_t vrr_dt[12] = {28100, 30400, 31900, 34900, 36200, 38100, 29700, 35500, 37400, 39600, 27600, 31200};
+    for (int i = 0; i < 36; i++)
+    {
+        t += vrr_dt[i % 12];
+        (void)revo_vrr_meas_sample(&vm, t, hz_t, 120.0);
+    }
+    CHECK(vm.state == REVO_VRR_HW_VARIABLE && vm.quant_pct <= 45u, "spread flips classified VARIABLE");
+    const uint32_t prev_tot = vm.total;
+    t += 200000ull; /* 200 ms stall ignored */
+    (void)revo_vrr_meas_sample(&vm, t, hz_t, 120.0);
+    CHECK(vm.total == prev_tot, "200 ms stall ignored by VRR detector");
+
+    /* 4. Safe Start crash-loop auto-recovery */
+    char mp[320], sp[320];
+    snprintf(mp, sizeof(mp), "%s/boot-active", dir);
+    snprintf(sp, sizeof(sp), "%s/safe-mode", dir);
+    revo_safe_boot_clear(mp, sp);
+    CHECK(revo_safe_boot_begin(mp, sp) == 0 && revo_guard_exists(mp) == 1 && revo_guard_exists(sp) == 0,
+          "normal boot sets marker only");
+    /* Simulate crash (marker left behind) -> next boot enters Safe Mode */
+    CHECK(revo_safe_boot_begin(mp, sp) == 1 && revo_guard_exists(mp) == 0 && revo_guard_exists(sp) == 1,
+          "leftover marker triggers Safe Mode");
+    CHECK(revo_safe_boot_healthy(299L, 89u) == 0 && revo_safe_boot_healthy(300L, 10u) == 1 &&
+              revo_safe_boot_healthy(5L, 90u) == 1,
+          "safe boot healthy threshold (300 frames OR 90 s)");
+    revo_safe_boot_clear(mp, sp);
+    CHECK(revo_guard_exists(mp) == 0 && revo_guard_exists(sp) == 0, "safe boot clear removes both markers");
+
+    /* 5. Patch-site conflict guard */
+    const uint8_t po[4] = {0x90, 0x90, 0x90, 0x90};
+    const uint8_t pp[4] = {0x31, 0xc0, 0xc3, 0x90};
+    const uint8_t px[4] = {0xeb, 0xfe, 0x90, 0x90};
+    CHECK(revo_patch_classify_site(po, po, pp, 4u, 0) == REVO_PATCH_MATCH_ORIG, "orig site classified");
+    CHECK(revo_patch_classify_site(pp, po, pp, 4u, 0) == REVO_PATCH_ALREADY, "already site classified");
+    CHECK(revo_patch_classify_site(px, po, pp, 4u, 0) == REVO_PATCH_CONFLICT, "conflict site classified");
+    CHECK(revo_patch_plan_verdict(3u, 2u, 1u, 0u) == REVO_PATCH_PLAN_APPLY, "plan APPLY");
+    CHECK(revo_patch_plan_verdict(3u, 0u, 3u, 0u) == REVO_PATCH_PLAN_ALREADY, "plan ALREADY");
+    CHECK(revo_patch_plan_verdict(3u, 2u, 0u, 1u) == REVO_PATCH_PLAN_CONFLICT_SKIP, "plan CONFLICT_SKIP");
+
+    /* 6. Water Sun Fix: all 4 signatures + half-written rejection + strict write order */
+    for (uint32_t k = 0u; k < REVO_WATERSUN_NSITES; k++)
+    {
+        memset(g_ws_mock, 0, sizeof(g_ws_mock));
+        memcpy(g_ws_mock + 0u, REVO_WS_DEFS[k].prefix, 16u);
+        memcpy(g_ws_mock + 16u, REVO_WS_DEFS[k].orig, 8u);
+        memcpy(g_ws_mock + 24u, REVO_WS_DEFS[k].suffix, 8u);
+        struct revo_ws_hit hits[4] = {};
+        uint32_t nh = 0u;
+        CHECK(revo_ws_scan_chunk(g_ws_mock, 32u, sizeof(g_ws_mock), g_ws_base, hits, &nh, 4u) == 1u &&
+                  nh == 1u && hits[0].kind == (int)k && hits[0].va == g_ws_base + 16u,
+              "watersun sig match for shader %u", (unsigned)k);
+        /* Half-written site rejected */
+        uint8_t half[8];
+        memcpy(half, REVO_WS_DEFS[k].orig, 4u);
+        memcpy(half + 4u, REVO_WS_DEFS[k].patch + 4u, 4u);
+        CHECK(revo_ws_classify_bytes((int)k, half) == -1, "watersun rejects half-written state");
+        /* Enable order: HIGH dword (+4) BEFORE LOW dword (+0) */
+        g_ws_wr_cnt = 0u;
+        CHECK(revo_ws_apply_site((int)k, g_ws_base + 16u, 1, mock_ws_rd, mock_ws_wr, NULL) == 0 &&
+                  g_ws_wr_cnt == 2u && g_ws_wr_vas[0] == g_ws_base + 20u && g_ws_wr_vas[1] == g_ws_base + 16u &&
+                  revo_ws_classify_bytes((int)k, g_ws_mock + 16u) == 1,
+              "watersun enable writes HIGH dword before LOW dword");
+        /* Disable order: LOW dword (+0) BEFORE HIGH dword (+4) */
+        g_ws_wr_cnt = 0u;
+        CHECK(revo_ws_apply_site((int)k, g_ws_base + 16u, 0, mock_ws_rd, mock_ws_wr, NULL) == 0 &&
+                  g_ws_wr_cnt == 2u && g_ws_wr_vas[0] == g_ws_base + 16u && g_ws_wr_vas[1] == g_ws_base + 20u &&
+                  revo_ws_classify_bytes((int)k, g_ws_mock + 16u) == 0,
+              "watersun disable writes LOW dword before HIGH dword");
+    }
+    char wsb[128];
+    CHECK(revo_ws_format_status(REVO_WS_ACTIVE, 4u, 4u, wsb, sizeof(wsb)) > 0 &&
+              revo_ws_parse_status_state(wsb) == REVO_WS_ACTIVE,
+          "watersun status format/parse round-trip");
+
+    /* 7. Cache manifest validation (mismatch purges stale .bin, match preserves) */
+    char cdir[320];
+    snprintf(cdir, sizeof(cdir), "%s/cache", dir);
+    (void)mkdir(cdir, 0777);
+    const char *sbin = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.bin";
+    char sfp[384];
+    snprintf(sfp, sizeof(sfp), "%s/%s", cdir, sbin);
+    FILE *sf = fopen(sfp, "wb");
+    if (sf) { fputs("stale", sf); fclose(sf); }
+    uint32_t purged = 0u;
+    CHECK(revo_cache_validate_manifest(cdir, REVO_CACHE_BUILD_TAG, &purged) == 0 && purged == 1u,
+          "stale manifest purges old shader binary");
+    sf = fopen(sfp, "wb");
+    if (sf) { fputs("fresh", sf); fclose(sf); }
+    purged = 0u;
+    CHECK(revo_cache_validate_manifest(cdir, REVO_CACHE_BUILD_TAG, &purged) == 1 && purged == 0u,
+          "matching manifest preserves warm shader binary");
+    uint32_t rem = 0u;
+    (void)revo_cache_clear_dir(cdir, &rem);
+    char mf[384];
+    snprintf(mf, sizeof(mf), "%s/%s", cdir, REVO_CACHE_MANIFEST_NAME);
+    (void)unlink(mf);
+    (void)rmdir(cdir);
+    (void)rmdir(dir);
+
+    /* 8. Extended status JSON & WebUI HTML buffer ceiling */
+    struct revo_cfg_status_snapshot sn = {};
+    sn.render_w = 2240u; sn.render_h = 1260u; sn.output_w = 3840u; sn.output_h = 2160u;
+    sn.display_hz = 120u; sn.fsr4_gpu_us = 8650u; sn.gpu_busy_pct = 82;
+    sn.vrr_hw_state = REVO_VRR_HW_VARIABLE; sn.watersun_state = REVO_WS_ACTIVE;
+    sn.safe_mode = 0; sn.cache_state = 2;
+    char js[1024];
+    CHECK(revo_status_format_json(&sn, js, sizeof(js)) > 0 &&
+              strstr(js, "\"gpu_busy_pct\":82") && strstr(js, "\"vrr_hw\":2") &&
+              strstr(js, "\"watersun\":2") && strstr(js, "\"safe_mode\":0") &&
+              strstr(js, "\"cache_state\":2"),
+          "extended status JSON emits real V3.2 telemetry fields");
+    CHECK(sizeof(k_revo_web_html) < 14000u, "WebUI HTML (%zu B) fits client body buffer", sizeof(k_revo_web_html));
+}
+
 int main(void)
 {
     test_revo_tables();
@@ -1201,6 +1412,7 @@ int main(void)
     test_revo_rest();
     test_revo_budget();
     test_revo_stab();
+    test_v32_round2();
     printf("revofx_test: %s (%d checks, %d failed)\n", g_fails ? "FAIL" : "PASS", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

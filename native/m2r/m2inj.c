@@ -29,6 +29,7 @@
 #include "proc_write.h"
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
 #include "../../src/config/revo_config.h"
+#include "../../src/display/revo_display_policy.h"
 #endif
 #include "../one/game_build.h" /* the game builds known; GB(address of 01.002.001) = its place in the running one */
 #ifdef M2INJ_STAGE
@@ -406,14 +407,16 @@ static int try_install(pid_t pid, uintptr_t *data_out) {
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
     {
         struct revo_config rcfg;
-        if (revo_cfg_load(REVO_CFG_PATH, &rcfg) == 1) {
-            s.want_120hz = (rcfg.refresh_mode == REVO_REF_AUTO) ? 1u : 0u;
-        } else {
-            struct stat st;
-            const int force60 = (stat("/data/viceFx/ps5-fg-revo-60hz", &st) == 0);
-            const int fixed30 = (stat("/data/viceFx/ps5-fg-revo-fixed30", &st) == 0);
-            s.want_120hz = (!force60 && !fixed30) ? 1u : 0u;
-        }
+        struct revo_display_caps dcaps;
+        struct revo_display_plan dplan;
+        revo_display_boot_plan(REVO_CFG_PATH, REVO_DCAPS_PATH, &rcfg, &dcaps, &dplan);
+        s.want_120hz = (uint64_t)(dplan.want_boot_120hz ? 1u : 0u);
+        out("RevoFX boot display plan: render %ux%u -> output %ux%u @ %uHz (profile=%s, want_120hz=%llu)\n",
+            (unsigned)dplan.render_w, (unsigned)dplan.render_h,
+            (unsigned)dplan.output_w, (unsigned)dplan.output_h,
+            (unsigned)dplan.target_hz,
+            dplan.use_4k_profile ? "4K" : "2K",
+            (unsigned long long)s.want_120hz);
     }
 #else
     s.want_120hz = 0u;

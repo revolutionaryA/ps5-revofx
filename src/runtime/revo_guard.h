@@ -7,9 +7,13 @@
 #ifndef REVO_GUARD_H
 #define REVO_GUARD_H
 
+#include <fcntl.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -121,6 +125,94 @@ static inline int revo_launch_healthy(long real_flips) {
 
 static inline int revo_launch_unhealthy(int launch_wrote, int module_loaded, int healthy) {
     return (launch_wrote && !module_loaded) || (module_loaded && !healthy);
+}
+
+/* ---- 4. Safe Start crash-loop auto-recovery (RevoFX V3.2) ----
+ * Writes an fsync'd boot marker before arming. If the marker is still present on the next
+ * launch, the previous session crashed before surviving 300 frames / 90 s: enter Safe Mode
+ * (keeps the native REVO-FX Settings tab accessible so the user can adjust or reset without
+ * manual FTP rescue, while skipping risky visual/upscaler overrides). Clean close clears both. */
+#define REVO_SAFE_MARKER_PATH "/data/viceFx/revo-boot-active"
+#define REVO_SAFE_MODE_PATH   "/data/viceFx/revo-safe-mode"
+#define REVO_SAFE_SURVIVE_S   90u
+
+static inline int revo_guard_touch_sync(const char *path) {
+    if (!path || path[0] == '\0')
+        return -1;
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0)
+        return -1;
+    const char mark = '1';
+    const ssize_t wn = write(fd, &mark, 1u);
+    const int sc = fsync(fd);
+    const int cc = close(fd);
+    return (wn == 1 && sc == 0 && cc == 0) ? 0 : -1;
+}
+
+static inline int revo_guard_exists(const char *path) {
+    struct stat st;
+    return (path && path[0] != '\0' && stat(path, &st) == 0) ? 1 : 0;
+}
+
+/* Returns 1 if entering Safe Mode (previous launch crashed early), 0 for normal boot. */
+static inline int revo_safe_boot_begin(const char *marker_path, const char *safe_mode_path) {
+    if (revo_guard_exists(marker_path)) {
+        (void)unlink(marker_path);
+        (void)revo_guard_touch_sync(safe_mode_path);
+        return 1;
+    }
+    (void)unlink(safe_mode_path);
+    (void)revo_guard_touch_sync(marker_path);
+    return 0;
+}
+
+static inline int revo_safe_boot_healthy(long real_flips, uint64_t elapsed_s) {
+    return (real_flips >= REVO_HEALTHY_FRAMES || elapsed_s >= (uint64_t)REVO_SAFE_SURVIVE_S) ? 1 : 0;
+}
+
+static inline void revo_safe_boot_clear(const char *marker_path, const char *safe_mode_path) {
+    if (marker_path && marker_path[0] != '\0')
+        (void)unlink(marker_path);
+    if (safe_mode_path && safe_mode_path[0] != '\0')
+        (void)unlink(safe_mode_path);
+}
+
+/* ---- 5. Patch-site conflict guard (RevoFX V3.2) ---- */
+enum {
+    REVO_PATCH_MATCH_ORIG = 0,
+    REVO_PATCH_ALREADY = 1,
+    REVO_PATCH_CONFLICT = 2
+};
+
+enum {
+    REVO_PATCH_PLAN_APPLY = 0,
+    REVO_PATCH_PLAN_ALREADY = 1,
+    REVO_PATCH_PLAN_CONFLICT_SKIP = -1
+};
+
+static inline int revo_patch_classify_site(const uint8_t *cur,
+                                           const uint8_t *orig,
+                                           const uint8_t *want,
+                                           size_t len,
+                                           int alt_match) {
+    if (!cur || !orig || !want || len == 0u)
+        return REVO_PATCH_CONFLICT;
+    if (alt_match || memcmp(cur, want, len) == 0)
+        return REVO_PATCH_ALREADY;
+    if (memcmp(cur, orig, len) == 0)
+        return REVO_PATCH_MATCH_ORIG;
+    return REVO_PATCH_CONFLICT;
+}
+
+static inline int revo_patch_plan_verdict(uint32_t nlines,
+                                          uint32_t n_orig,
+                                          uint32_t n_already,
+                                          uint32_t n_conflict) {
+    if (nlines == 0u || n_conflict > 0u || (n_orig + n_already) != nlines)
+        return REVO_PATCH_PLAN_CONFLICT_SKIP;
+    if (n_already == nlines)
+        return REVO_PATCH_PLAN_ALREADY;
+    return REVO_PATCH_PLAN_APPLY;
 }
 
 #ifdef __cplusplus

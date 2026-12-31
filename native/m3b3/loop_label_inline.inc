@@ -42,7 +42,30 @@ static volatile int g_revo_live_tex_detail = 1;
 static volatile int g_revo_live_sharpness = 0;
 static volatile int g_revo_live_antilag = 0;
 static volatile int g_revo_live_fixed30 = 0;
+static volatile int g_revo_live_use_4k = 1; /* V3.2: 1 = 4K output profile, 0 = 2K Native AA compact profile */
+static volatile uint32_t g_revo_disp_w = 0u, g_revo_disp_h = 0u; /* real sceVideoOutGetResolutionStatus */
+static volatile uint32_t g_revo_live_gpu_us = 0u;
+static volatile int g_revo_live_gpu_busy = -1;
+static volatile uint32_t g_revo_live_cache_files = 0u, g_revo_live_cache_build_ms = 0u;
+static volatile int g_revo_live_cache_state = 0; /* 0=OFF, 1=COLD, 2=WARM, 3=ERR */
+static volatile int g_revo_live_vrr_hw = REVO_VRR_HW_UNKNOWN;
+static volatile int g_revo_live_switch_err = 0;
+static volatile int g_revo_safe_mode = 0;
+static struct revo_vrr_meas g_revo_vrr_meas = {};
 static volatile bool g_revo_fixed30 = false; /* worker -> flip_hook: synced from g_revo_live_fixed30 */
+extern "C" int32_t sceVideoOutGetResolutionStatus(int32_t handle, void *status);
+static void revo_probe_disp_res(int32_t handle)
+{
+    if (handle < 0)
+        return;
+    uint32_t rs[16] = {};
+    if (sceVideoOutGetResolutionStatus(handle, rs) == 0 &&
+        rs[0] >= 1280u && rs[0] <= 7680u && rs[1] >= 720u && rs[1] <= 4320u)
+    {
+        __atomic_store_n(&g_revo_disp_w, rs[0], __ATOMIC_RELEASE);
+        __atomic_store_n(&g_revo_disp_h, rs[1], __ATOMIC_RELEASE);
+    }
+}
 static volatile bool g_revo_vrr_lfc = false; /* worker -> flip_hook: /data/ps5-vrr-unlock/lfc-active */
 static volatile bool g_revo_in_menu_now = false; /* flip_hook -> antilag: true while in 60/120fps map/menus */
 static volatile uint64_t g_revo_menu_flips = 0;
@@ -1116,8 +1139,10 @@ static void measure_refresh(int32_t handle)
     g_refresh_rc = rc;
     const double hz = vb ? (double)g_tsc_hz / (double)vb : 0.0;
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    revo_probe_disp_res(handle);
+    const double snap_hz = revo_pace_snap_hz(hz);
     __atomic_store_n(&g_revo_vrr_lfc, vrr_st.lfc_active != 0, __ATOMIC_RELEASE);
-    revo_vrr_write_log(hz);
+    revo_vrr_write_log(snap_hz);
 #endif
     game_fps_read();
     uint32_t gens = 1;
@@ -1128,7 +1153,12 @@ static void measure_refresh(int32_t handle)
         const uint64_t k = game_vblanks(vb);
         if (k)
             gens = k - 1 < 2 ? (uint32_t)(k - 1) : 2u;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+        const uint64_t snapped_vb = revo_pace_vblank_ticks(g_tsc_hz, hz);
+        g_vblank_ticks = snapped_vb ? snapped_vb : vb;
+#else
         g_vblank_ticks = vb;
+#endif
     }
     /* the owner can force one generated frame at 120 Hz (e.g. 60 fps base): the file's existence */
     {
@@ -3743,6 +3773,12 @@ static uint64_t flip_hook(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64
             __atomic_store_n(&g_revo_in_menu_now, revo_in_menu, __ATOMIC_RELEASE);
             if (revo_in_menu)
                 __atomic_fetch_add(&g_revo_menu_flips, 1, __ATOMIC_RELAXED);
+            if (g_vblank_ticks != 0u && g_tsc_hz != 0u)
+            {
+                const double nom_hz = revo_pace_snap_hz((double)g_tsc_hz / (double)g_vblank_ticks);
+                const uint32_t hw_vrr = revo_vrr_meas_sample(&g_revo_vrr_meas, now, g_tsc_hz, nom_hz);
+                __atomic_store_n(&g_revo_live_vrr_hw, (int)hw_vrr, __ATOMIC_RELEASE);
+            }
             /* RevoFX V1.1: non-blocking 30fps hitch attribution (never stalls flip thread if hk_thread snapshots). */
             static uint64_t s_prev_bp_waits = 0;
             const uint64_t cur_bp = g_bp_waits;
@@ -4093,7 +4129,13 @@ static void refresh_track(void)
             return;
         }
     }
-    const uint64_t nv = (cur * 3 + vb) / 4; /* a quarter of the way: steady against one noisy reading */
+    const uint64_t nv_raw = (cur * 3 + vb) / 4; /* a quarter of the way: steady against one noisy reading */
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    const uint64_t nv_snap = revo_pace_vblank_ticks(g_tsc_hz, (double)g_tsc_hz / (double)nv_raw);
+    const uint64_t nv = nv_snap ? nv_snap : nv_raw;
+#else
+    const uint64_t nv = nv_raw;
+#endif
     g_vblank_ticks = nv;
     g_period_ticks = live_period(g_gens, nv);
     if (logged < 12)

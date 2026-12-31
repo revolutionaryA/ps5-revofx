@@ -101,12 +101,23 @@ RevoFX 专注于 **PS5 / PS5 Slim 原生 30 FPS 画质增强**，提供自动显
 | **P2** | 实现统一配置服务（`src/config/revo_config.h`）与显示自动适配策略（`src/display/revo_display_policy.h`） | **已完成 (3.1)** |
 | **P3** | 扩充原生 `REVO-FX` 设置页至 3 分区 17 项及完整中英文说明（对齐 GTA VI `stab.h` ABI） | **已完成 (3.1)** |
 | **P4** | 重构手机 WebUI（`src/ui/web/revo_web.h`），实现 17 项双端同源同步、帮助/锁定与诊断面板 | **已完成 (3.1)** |
-| **P5** | 接入 4K（`1260p → 4K FULL`）/ 2K（`1440p Native AA`）自动适配与启动期策略 | 待执行 (3.2) |
-| **P6** | 刷新率、VRR、LFC 与帧调度全面基于统一显示策略运行 | 待执行 (3.2) |
+| **P5** | 接入 4K（`1260p → 4K FULL`）/ 2K（`1440p Native AA`）自动适配与启动期策略 | **已完成 (3.2)** |
+| **P6** | 刷新率精确吸附（`59.94/60/119.88/120`）、硬件 VRR 量化检测与 Safe Start | **已完成 (3.2)** |
 | **P7** | 移除旧交互式叠加菜单及快捷键，重构轻量 HUD（`6144 KiB = 6.00 MiB`，节省 `18 MiB`） | **已完成 (3.1)** |
-| **P8** | 深度精简 `f4_rcas.comp` 死分支、验证着色器缓存复用率与显存预算 | 待执行 (3.2) |
-| **P9** | 清理历史代码、废弃预设、单次版及过期构建路径（常驻版 `ps5-revofx.elf` 唯一发行） | **进行中 (3.1 已完成单次版清理)** |
-| **P10** | 二次审查、全量回归与 PS5 / PS5 Slim FW 12.20 真机完整测试与性能验收 | 待执行 (3.3) |
+| **P8** | 深度精简 `f4_rcas.comp`（4 绑定无死分支）、剥离 40+ 死轮询、清单校验缓存与 Water Sun Fix | **已完成 (3.2)** |
+| **P9** | 清理历史代码、废弃预设、单次版及过期构建路径（常驻版 `ps5-revofx.elf` 唯一发行） | **进行中 (3.1–3.2 已完成主干精简)** |
+| **P10** | 二次审查、全量回归、PS5 Payload Manager `payloads.json` 与 FW 12.20 真机验收 | 待执行 (3.3) |
+
+### 5.2 第二轮（3.2）画质适配与底层性能优化
+
+- **自动 4K / 2K 显示适配**：新增 `/data/viceFx/revo-display-caps.cfg` 原子持久化与 `sceVideoOutGetResolutionStatus` 实测探测，`m2inj.c`、`patches.inc`、`upscale_live.inc` 与 `fsr4_f4.inc` 统一读取 `revo_display_boot_plan()`；4K 自动启用 `2240×1260 → 3840×2160 FSR4 FULL`（`-512 MiB`），2K 自动启用 `2560×1440 Native AA` 精简显存（`-384 MiB`），保留 `4K60/1440p120` 冲突识别与 `prefer_hfr` 切换。
+- **修复启动期配置漏接**：修复 `patches.inc` 中 `noblur`、`skipintro`、`fpscounter` 被误嵌套进 `gp_is_builtin()` 导致 `revofx.cfg` 启动期未生效的问题。
+- **FSR4 与着色器深度精简**：`f4_rcas.comp` 在 `-DREVO_QUALITY_ONLY=1` 下彻底剥离 WindyFilm / Grain / Halation / Lens / LENSFX / Grade / HDR-trim / EV 分支，降至 4 个绑定并移除 4 个哑缓冲；`f4_build_slot()` 与 `f4_apply_after()` 跳过全部无关渲染计算；`f4_poll()` 移除 40+ 个旧开关轮询与 6 个死轮询函数。
+- **TAA 跳过加固与防拖影**：跟踪 `s_f4_prev_bypassed` / `s_f4_prev_var`，任意回退或超分切换后下一帧强制重置历史，且仅在 FSR4 指令块确认写入后才 NOP 原生 TAA。
+- **缓存清单校验**：`revo_cache_validate_manifest()` 绑定构建标签 `revofx-v3.2-rcas-clean-1`，升级后自动清除旧版着色器缓存避免脏 ISA 复用。
+- **底层稳定性加固**：精确标称刷新率吸附（`59.94006 / 60 / 119.88012 / 120 Hz`）、无 RVA 硬件 VRR 翻转间隔量化检测、300 帧 / 90 秒 Safe Start 崩溃循环自动进入安全模式（保留原生 `REVO-FX` 页免 FTP 救砖）、补丁位点冲突校验与逆序回滚。
+- **零开销画面修复**：集成 `Water Sun Fix`（移植自 `Diner0l/GTA6-Water-Sun-Fix`，GPL-3.0，高 4 字节先写防撕裂，默认开启且不增加设置行），WebUI 与状态 JSON 新增 `gpu_busy_pct`、`fsr4_gpu_us`、`vram`、`vrr_hw`、`watersun`、`safe_mode` 与 `cache_state` 真实诊断字段。
+- **待真机验证提示**：主机端单元/ASan/UBSan 测试通过**不代表**真机性能达标；`1260p → 4K FSR4 FULL` 在 PS5 Slim FW 12.20 极端场景（高速驾驶/雨夜/密集植被）下的 30 FPS 稳定性仍需真机实测日志确认。
 
 ### 5.1 第一轮（3.1）重构基线对比
 

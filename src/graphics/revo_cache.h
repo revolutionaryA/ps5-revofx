@@ -22,6 +22,8 @@
 #define REVO_SHADER_CACHE_LOG      "/data/viceFx/ps5-framegen-logs/ps5-revo-cache.txt"
 #define REVO_SHADER_CACHE_OFF      "/data/viceFx/ps5-fg-nocache"
 #define REVO_VKDBG_FLAG            "/data/viceFx/ps5-fg-vkdbg"
+#define REVO_CACHE_MANIFEST_NAME   "revo-cache-manifest.txt"
+#define REVO_CACHE_BUILD_TAG       "revofx-v3.2-rcas-clean-1"
 #define REVO_CACHE_WARM_FILES      14u
 #define REVO_CACHE_COLD_ARENA_BYTES (48u * 1024u * 1024u)
 #define REVO_CACHE_WARM_ARENA_BYTES (2u * 1024u * 1024u)
@@ -162,6 +164,51 @@ static inline int revo_cache_burst_continue(uint64_t step_ms, uint64_t total_ms,
     return (step_ms <= (uint64_t)REVO_CACHE_HIT_MS &&
             total_ms < (uint64_t)REVO_TICK_BURST_BUDGET_MS &&
             steps_done < REVO_TICK_BURST_MAX_STEPS) ? 1 : 0;
+}
+
+static inline int revo_cache_validate_manifest(const char *dir, const char *expected_tag, uint32_t *purged_out)
+{
+    if (purged_out)
+        *purged_out = 0u;
+    if (!dir || dir[0] == '\0' || !expected_tag || expected_tag[0] == '\0')
+        return -1;
+    char mpath[512];
+    const int mn = snprintf(mpath, sizeof(mpath), "%s/%s", dir, REVO_CACHE_MANIFEST_NAME);
+    if (mn <= 0 || (size_t)mn >= sizeof(mpath))
+        return -1;
+    FILE *f = fopen(mpath, "rb");
+    if (f)
+    {
+        char got[128];
+        size_t rn = fread(got, 1u, sizeof(got) - 1u, f);
+        fclose(f);
+        got[rn] = '\0';
+        while (rn > 0u && (got[rn - 1u] == '\n' || got[rn - 1u] == '\r'))
+            got[--rn] = '\0';
+        if (strcmp(got, expected_tag) == 0)
+            return 1; /* manifest matches: warm cache is valid */
+    }
+    /* Missing or stale manifest: purge old shader cache binaries so shader upgrades never load stale ISA. */
+    (void)revo_cache_clear_dir(dir, purged_out);
+    char tpath[520];
+    const int tn = snprintf(tpath, sizeof(tpath), "%s.tmp", mpath);
+    if (tn <= 0 || (size_t)tn >= sizeof(tpath))
+        return 0;
+    FILE *wf = fopen(tpath, "wb");
+    if (wf)
+    {
+        const size_t tlen = strlen(expected_tag);
+        (void)fwrite(expected_tag, 1u, tlen, wf);
+        (void)fwrite("\n", 1u, 1u, wf);
+        (void)fflush(wf);
+        const int fd = fileno(wf);
+        if (fd >= 0)
+            (void)fsync(fd);
+        (void)fclose(wf);
+        if (rename(tpath, mpath) != 0)
+            (void)unlink(tpath);
+    }
+    return 0;
 }
 
 static inline size_t revo_cache_format_summary(char *buf, size_t cap, int enabled, int warm,

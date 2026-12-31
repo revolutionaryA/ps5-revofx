@@ -514,9 +514,14 @@ struct revo_cfg_status_snapshot
     int prefer_hfr_visible;
     int prefer_hfr_enabled;
     int cache_warm;
+    int cache_state; /* 0=OFF, 1=COLD, 2=WARM, 3=ERR */
     uint32_t cache_files;
     uint32_t fsr4_build_ms;
     uint32_t fsr4_gpu_us;
+    int gpu_busy_pct;   /* -1 when unmeasured */
+    int vrr_hw_state;   /* 0=UNKNOWN, 1=FIXED, 2=VRR */
+    int watersun_state; /* 0=OFF, 1=SCANNING, 2=ACTIVE, 3=PARTIAL, 4=NOT_FOUND */
+    int safe_mode;      /* 0=normal, 1=safe mode */
     uint32_t vram_used_mib;
     uint32_t vram_budget_mib;
     uint32_t avg_ft_us;
@@ -537,14 +542,16 @@ static inline size_t revo_status_format_json(const struct revo_cfg_status_snapsh
         "{\"render_w\":%u,\"render_h\":%u,\"output_w\":%u,\"output_h\":%u,"
         "\"display_hz\":%u,\"effective_upscaling\":%d,\"hdr\":%d,\"vrr\":%d,\"lfc\":%d,"
         "\"prefer_hfr_visible\":%d,\"prefer_hfr_enabled\":%d,"
-        "\"cache_warm\":%d,\"cache_files\":%u,\"fsr4_build_ms\":%u,\"fsr4_gpu_us\":%u,"
+        "\"cache_warm\":%d,\"cache_state\":%d,\"cache_files\":%u,\"fsr4_build_ms\":%u,\"fsr4_gpu_us\":%u,"
+        "\"gpu_busy_pct\":%d,\"vrr_hw\":%d,\"watersun\":%d,\"safe_mode\":%d,"
         "\"vram_used_mib\":%u,\"vram_budget_mib\":%u,"
         "\"avg_ft_us\":%u,\"p95_ft_us\":%u,\"p99_ft_us\":%u,\"severe_hitches\":%u,"
         "\"real_fps_x10\":%u,\"frames\":%llu,\"status_code\":%d}\n",
         (unsigned)s->render_w, (unsigned)s->render_h, (unsigned)s->output_w, (unsigned)s->output_h,
         (unsigned)s->display_hz, s->effective_upscaling, s->hdr_on ? 1 : 0, s->vrr_active ? 1 : 0,
         s->lfc_active ? 1 : 0, s->prefer_hfr_visible ? 1 : 0, s->prefer_hfr_enabled ? 1 : 0,
-        s->cache_warm ? 1 : 0, (unsigned)s->cache_files, (unsigned)s->fsr4_build_ms, (unsigned)s->fsr4_gpu_us,
+        s->cache_warm ? 1 : 0, s->cache_state, (unsigned)s->cache_files, (unsigned)s->fsr4_build_ms,
+        (unsigned)s->fsr4_gpu_us, s->gpu_busy_pct, s->vrr_hw_state, s->watersun_state, s->safe_mode ? 1 : 0,
         (unsigned)s->vram_used_mib, (unsigned)s->vram_budget_mib,
         (unsigned)s->avg_ft_us, (unsigned)s->p95_ft_us, (unsigned)s->p99_ft_us, (unsigned)s->severe_hitches,
         (unsigned)s->real_fps_x10, (unsigned long long)s->frames, s->status_code);
@@ -555,7 +562,7 @@ static inline int revo_status_save_atomic(const char *path, const struct revo_cf
 {
     if (!s)
         return -1;
-    char buf[768];
+    char buf[1024];
     const size_t len = revo_status_format_json(s, buf, sizeof(buf));
     return revo_write_atomic_text(path, buf, len);
 }

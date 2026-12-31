@@ -66,6 +66,14 @@ layout(set = 0, binding = 3, std140) uniform MLSR_Optimized_Constants {
     layout(offset = 192) vec4 fxa; vec4 fxb;
     layout(offset = 224) vec4 hdrmatch;
     layout(offset = 240) float evmul; };
+#ifdef REVO_QUALITY_ONLY
+// RevoFX V3.2 clean RCAS build: strips all WindyFilm, Grain, Halation, Lens, LENSFX, Grade, HDR-trim & EV code.
+// Preserves pure AMD FsrRcasF + 2c HDR highlight guard + 2e low-light guard + RemoveMuLaw with 4 bindings only.
+float wf_pre(float v)
+{
+    return v > 0.0 && !isinf(v) ? v : 1.0;
+}
+#else
 // 104, 108: f4_exp.comp's; 112, 116: WindyFilm's; 120, 124: the grain's word and the block's frame (wf_grain.h);
 // 120 bit 8: this block's halation / bloom passes ran, bit 9: its streak's (wf_hal.h); bit 7: Halation Wrap's, 15 its
 // mask in level 1, 16..23 its strength x 32 (wf_hal.h wf_hwrap_word); 128..159 (gx0, gx1): with Lab
@@ -107,6 +115,7 @@ int wl_base = 0; // this block's half: 0 or 384 (set in main)
 #include "wf_grain.glsl"
 #define WF_HBUF wf_h
 #include "wf_hal.glsl"
+#endif // !REVO_QUALITY_ONLY
 
 // ffxApproximateReciprocalMedium (ffx_core_gpu_common.h)
 float rcp_medium(float v)
@@ -193,6 +202,7 @@ bool f4l_rcas(ivec2 p, out vec3 o)
     const vec3 h = load_in(p + ivec2(0, 1), hi);
     return f4l_rcas5(b, d, e, f, h, o);
 }
+#ifndef REVO_QUALITY_ONLY
 // lens Step A: the history at texel p, held at the picture's edge (a warped read by the edge takes the edge, not black)
 vec3 wl_ld(ivec2 p)
 {
@@ -276,11 +286,22 @@ vec3 f4u_grade(vec3 c, float sm, float con, float vib)
     const float hi = 1.0 - clamp((t + dt - 3.0) * (1.0 / 3.0), 0.0, 1.0);
     return max(vec3(L) + (c - vec3(L)) * (1.0 + vib * (1.0 - sat) * hi), vec3(0.0));
 }
+#endif // !REVO_QUALITY_ONLY
 void main()
 {
     const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (p.x >= int(width) || p.y >= int(height))
         return;
+#ifdef REVO_QUALITY_ONLY
+    if (rcas_sharpness <= 0.0)
+        return;
+    vec3 r;
+    if (!f4l_rcas(p, r))
+        return;
+    const vec4 dst = imageLoad(rw_rcas_output, p);
+    imageStore(rw_rcas_output, p, vec4(clamp(r, vec3(0.0), vec3(64000.0)), dst.a));
+    return;
+#else
     const bool sharp = rcas_sharpness > 0.0; // enableSharpening = (sharpness != 0)
     const bool left = p.x * 2 < int(width); // the test splits: the left half only
     const bool tint = (grade & 0x1fffffu) != 0u && ((grade & 0x80000000u) == 0u || left);
@@ -476,4 +497,5 @@ void main()
     if (!have)
         return;
     imageStore(rw_rcas_output, p, vec4(clamp(o, vec3(0.0), vec3(64000.0)), dst.a));
+#endif // !REVO_QUALITY_ONLY
 }

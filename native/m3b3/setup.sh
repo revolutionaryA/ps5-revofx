@@ -364,6 +364,7 @@ cp "$NATIVE/../src/ui/locale/revo_locale.h" /tmp/revo_locale.h
 cp "$NATIVE/../src/ui/native/revo_stab.h" /tmp/revo_stab.h
 cp "$M3/revo_stab.inc" /tmp/revo_stab.inc
 cp "$NATIVE/../src/graphics/revo_cache.h" /tmp/revo_cache.h
+cp "$NATIVE/../src/graphics/revo_watersun.h" /tmp/revo_watersun.h
 cp "$NATIVE/../src/display/revo_vrr.h" /tmp/revo_vrr.h
 cp "$M3/fg_down.h" /tmp/fg_down.h         # option C: MOTION's size gate + pass 0's downsample math (tests/fg_down_test.cpp)
 cp "$M3/mvview.inc" /tmp/mvview.inc       # the motion-vector view (included only with G6_MVVIEW=1)

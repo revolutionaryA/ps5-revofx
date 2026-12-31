@@ -9,6 +9,7 @@
  */
 #include "revo_stab.h"
 #include "stab_rows.h"
+#include "revo_watersun.h"
 
 #define REVO_STAB_LOG      "/data/viceFx/ps5-framegen-logs/ps5-worker.txt"
 #define REVO_STAB_OFF_FILE "/data/viceFx/ps5-fg-stab-off"
@@ -35,6 +36,12 @@ static int g_revo_ups_status = REVO_ST_APPLIED;
 static uint64_t g_revo_status_last_tsc = 0u;
 static uint64_t g_revo_cfg_poll_tsc = 0u;
 static uint64_t g_revo_vrr_poll_tsc = 0u;
+static uint64_t g_revo_diag_poll_tsc = 0u;
+static uint32_t g_revo_diag_vram_used = 0u;
+static uint32_t g_revo_diag_vram_budget = 0u;
+static int g_revo_diag_watersun = REVO_WS_SCANNING;
+static struct revo_display_caps g_revo_dcaps_saved = {};
+static int g_revo_dcaps_saved_ok = 0;
 
 static revo_stab_state g_rstab = {};
 static uint64_t g_rstab_members[REVO_STAB_NROWS][32] __attribute__((aligned(16)));
@@ -83,23 +90,31 @@ static inline uint64_t rstab_now_ms(void)
 
 static void rstab_update_caps_from_runtime(void)
 {
-    const double hz = g_vblank_ticks ? (double)g_tsc_hz / (double)g_vblank_ticks : 60.0;
-    const uint32_t cur_hz = (hz >= 100.0) ? 120u : 60u;
-    const bool is_4k = (g_out_pick == OUT_4K);
-    g_revo_dcaps.current_w = is_4k ? 3840u : 2560u;
-    g_revo_dcaps.current_h = is_4k ? 2160u : 1440u;
-    g_revo_dcaps.current_hz = cur_hz;
-    g_revo_dcaps.has_4k60 = (is_4k || g_hz_offered || g_revo_dcaps.has_4k60) ? 1 : 0;
-    g_revo_dcaps.has_4k120 = (is_4k && cur_hz >= 120u) ? 1 : g_revo_dcaps.has_4k120;
-    g_revo_dcaps.has_1440p60 = 1;
-    g_revo_dcaps.has_1440p120 = (g_hz_offered || cur_hz >= 120u) ? 1 : 0;
+    const double raw_hz = g_vblank_ticks ? (double)g_tsc_hz / (double)g_vblank_ticks : 60.0;
+    const double snap_hz = revo_pace_snap_hz(raw_hz);
+    const uint32_t cur_hz = (snap_hz >= 100.0) ? 120u : 60u;
+    const uint32_t dw = __atomic_load_n(&g_revo_disp_w, __ATOMIC_ACQUIRE);
+    const uint32_t dh = __atomic_load_n(&g_revo_disp_h, __ATOMIC_ACQUIRE);
+    if (dw >= 1280u && dh >= 720u)
+    {
+        (void)revo_dcaps_from_videoout(&g_revo_dcaps, dw, dh, cur_hz, g_hz_offered, g_revo_cfg.prefer_hfr);
+    }
+    else
+    {
+        g_revo_dcaps.current_hz = cur_hz;
+        if (g_hz_offered > 0)
+            g_revo_dcaps.has_1440p120 = 1;
+    }
     g_revo_dcaps.hdr_on = menu_hdr_now() ? 1 : 0;
-    /* Pure memory read from worker-cached VRR status (zero file I/O on game UI threads) */
-    g_revo_dcaps.vrr_supported = g_revo_vrr_cached.dir_present;
-    g_revo_dcaps.vrr_active = g_revo_vrr_cached.lfc_active;
+    const int hw_vrr = __atomic_load_n(&g_revo_live_vrr_hw, __ATOMIC_ACQUIRE);
+    /* Pure memory read from worker-cached VRR status + real flip-interval HW VRR detector */
+    g_revo_dcaps.vrr_supported = (g_revo_vrr_cached.dir_present || hw_vrr == REVO_VRR_HW_VARIABLE) ? 1 : 0;
+    g_revo_dcaps.vrr_active = (g_revo_vrr_cached.lfc_active || hw_vrr == REVO_VRR_HW_VARIABLE) ? 1 : 0;
     g_revo_dcaps.lfc_active = g_revo_vrr_cached.lfc_active;
     g_revo_dcaps.lfc_user_off = g_revo_vrr_cached.lfc_off;
     revo_display_resolve(&g_revo_dcaps, &g_revo_cfg, &g_revo_dplan);
+    const int safe_now = __atomic_load_n(&g_revo_safe_mode, __ATOMIC_ACQUIRE);
+    __atomic_store_n(&g_revo_live_use_4k, safe_now ? 0 : g_revo_dplan.use_4k_profile, __ATOMIC_RELEASE);
 }
 
 /* ---- Attribute object vtable matching GTA VI stab.h ABI ---- */
@@ -431,6 +446,41 @@ extern "C" __attribute__((used)) uint64_t rstab_collect_c(uint64_t menu, uint64_
     return r;
 }
 
+static void revo_stab_poll_diag_files(void)
+{
+    FILE *bf = fopen("/data/viceFx/ps5-framegen-logs/ps5-revo-budget.txt", "rb");
+    if (bf)
+    {
+        char line[256] = {};
+        const size_t n = fread(line, 1u, sizeof(line) - 1u, bf);
+        fclose(bf);
+        line[n] = '\0';
+        const char *u = strstr(line, "use=");
+        const char *b = strstr(line, "budget=");
+        if (u)
+            g_revo_diag_vram_used = (uint32_t)strtoul(u + 4, NULL, 10);
+        if (b)
+            g_revo_diag_vram_budget = (uint32_t)strtoul(b + 7, NULL, 10);
+    }
+    FILE *wf = fopen(REVO_WATERSUN_STATUS_FILE, "rb");
+    if (wf)
+    {
+        char line[128] = {};
+        const size_t n = fread(line, 1u, sizeof(line) - 1u, wf);
+        fclose(wf);
+        line[n] = '\0';
+        g_revo_diag_watersun = revo_ws_parse_status_state(line);
+    }
+    struct revo_cache_stats cs = {};
+    if (g_revo_cache_on)
+        (void)revo_cache_scan_dir(REVO_SHADER_CACHE_DIR, &cs);
+    __atomic_store_n(&g_revo_live_cache_files, cs.files, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_revo_live_cache_state, !g_revo_cache_on ? 0 : (cs.warm || g_revo_cache_warm ? 2 : 1),
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&g_revo_live_cache_build_ms,
+                     (uint32_t)__atomic_load_n(&g_revo_cache_build_ms, __ATOMIC_RELAXED), __ATOMIC_RELEASE);
+}
+
 static void revo_stab_write_status(void)
 {
     struct revo_hitch_stats hs;
@@ -442,19 +492,31 @@ static void revo_stab_write_status(void)
     s.output_w = g_revo_dplan.output_w;
     s.output_h = g_revo_dplan.output_h;
     s.display_hz = g_revo_dcaps.current_hz;
-    s.effective_upscaling = g_revo_dplan.effective_upscaling;
+    s.effective_upscaling = __atomic_load_n(&g_revo_safe_mode, __ATOMIC_ACQUIRE) ? REVO_UPS_GAME_TAA
+                                                                                : g_revo_dplan.effective_upscaling;
     s.hdr_on = g_revo_dcaps.hdr_on;
     s.vrr_active = g_revo_dcaps.vrr_active;
     s.lfc_active = g_revo_dcaps.lfc_active;
     s.prefer_hfr_visible = g_revo_dplan.prefer_hfr_visible;
     s.prefer_hfr_enabled = g_revo_dplan.prefer_hfr_enabled;
+    s.cache_state = __atomic_load_n(&g_revo_live_cache_state, __ATOMIC_ACQUIRE);
+    s.cache_warm = (s.cache_state == 2) ? 1 : 0;
+    s.cache_files = __atomic_load_n(&g_revo_live_cache_files, __ATOMIC_ACQUIRE);
+    s.fsr4_build_ms = __atomic_load_n(&g_revo_live_cache_build_ms, __ATOMIC_ACQUIRE);
+    s.fsr4_gpu_us = __atomic_load_n(&g_revo_live_gpu_us, __ATOMIC_ACQUIRE);
+    s.gpu_busy_pct = __atomic_load_n(&g_revo_live_gpu_busy, __ATOMIC_ACQUIRE);
+    s.vrr_hw_state = __atomic_load_n(&g_revo_live_vrr_hw, __ATOMIC_ACQUIRE);
+    s.watersun_state = g_revo_diag_watersun;
+    s.safe_mode = __atomic_load_n(&g_revo_safe_mode, __ATOMIC_ACQUIRE);
+    s.vram_used_mib = g_revo_diag_vram_used;
+    s.vram_budget_mib = g_revo_diag_vram_budget;
     s.avg_ft_us = hs.avg_us;
     s.p95_ft_us = hs.p95_us;
     s.p99_ft_us = hs.p99_us;
     s.severe_hitches = (uint32_t)g_revo_hitch.severe_hitches;
     s.real_fps_x10 = (g_mstat_real >= 0) ? (uint32_t)(g_mstat_real * 10) : 0u;
     s.frames = g_revo_hitch.gameplay_frames;
-    s.status_code = g_revo_ups_status;
+    s.status_code = __atomic_load_n(&g_revo_live_switch_err, __ATOMIC_ACQUIRE) ? REVO_ST_APPLY_FAILED : g_revo_ups_status;
     (void)revo_status_save_atomic(REVO_CFG_STATUS_PATH, &s);
 }
 
@@ -465,10 +527,23 @@ static void revo_stab_start(void)
     g_rstab_started = true;
     revo_cfg_defaults(&g_revo_cfg);
     (void)revo_cfg_load(REVO_CFG_PATH, &g_revo_cfg);
+    revo_dcaps_defaults(&g_revo_dcaps);
+    g_revo_dcaps_saved_ok = (revo_dcaps_load(REVO_DCAPS_PATH, &g_revo_dcaps) == 1);
+    g_revo_dcaps_saved = g_revo_dcaps;
+    {
+        struct stat sm_st;
+        const int safe_on = (stat("/data/viceFx/revo-safe-mode", &sm_st) == 0) ? 1 : 0;
+        __atomic_store_n(&g_revo_safe_mode, safe_on, __ATOMIC_RELEASE);
+        if (safe_on)
+            flog(REVO_STAB_LOG, "revo_stab: SAFE MODE active - native REVO-FX Settings stays open, forcing GAME TAA in memory\n");
+    }
     (void)revo_vrr_probe(REVO_VRR_DIR, &g_revo_vrr_cached);
     __atomic_store_n(&g_revo_cfg_loaded, 1u, __ATOMIC_RELEASE);
     revo_cfg_deb_init(&g_revo_ups_deb, g_revo_cfg.upscaling);
     rstab_apply_cfg_to_runtime(&g_revo_cfg, 0xFFFFu, true);
+    if (__atomic_load_n(&g_revo_safe_mode, __ATOMIC_ACQUIRE))
+        __atomic_store_n(&g_revo_live_upscaling, REVO_UPS_GAME_TAA, __ATOMIC_RELEASE);
+    revo_stab_poll_diag_files();
 
     struct stat st;
     g_rstab_enabled = (stat(REVO_STAB_OFF_FILE, &st) != 0);
@@ -595,11 +670,34 @@ static void revo_stab_poll(void)
          revo_locale_resolve_lang(g_revo_cfg.language, 0) != g_rstab_lang_built))
         rstab_build_now();
 
-    /* 5. Write structured status JSON snapshot every 1 s */
+    /* 5. Write structured status JSON snapshot every 1 s & persist display caps on change */
     if (g_revo_status_last_tsc == 0u || TSC_NS(g_revo_status_last_tsc, now) >= 1000000000ull)
     {
         g_revo_status_last_tsc = now;
+        if (__atomic_load_n(&g_revo_disp_w, __ATOMIC_ACQUIRE) == 0u && g_handle >= 0)
+            revo_probe_disp_res((int32_t)g_handle);
         rstab_update_caps_from_runtime();
+        if (g_revo_diag_poll_tsc == 0u || TSC_NS(g_revo_diag_poll_tsc, now) >= 2000000000ull)
+        {
+            g_revo_diag_poll_tsc = now;
+            revo_stab_poll_diag_files();
+        }
+        const uint32_t dw = __atomic_load_n(&g_revo_disp_w, __ATOMIC_ACQUIRE);
+        if (dw >= 1280u &&
+            (!g_revo_dcaps_saved_ok ||
+             g_revo_dcaps.current_w != g_revo_dcaps_saved.current_w ||
+             g_revo_dcaps.current_h != g_revo_dcaps_saved.current_h ||
+             g_revo_dcaps.current_hz != g_revo_dcaps_saved.current_hz ||
+             g_revo_dcaps.has_4k60 != g_revo_dcaps_saved.has_4k60 ||
+             g_revo_dcaps.has_4k120 != g_revo_dcaps_saved.has_4k120 ||
+             g_revo_dcaps.has_1440p120 != g_revo_dcaps_saved.has_1440p120))
+        {
+            if (revo_dcaps_save_atomic(REVO_DCAPS_PATH, &g_revo_dcaps) == 0)
+            {
+                g_revo_dcaps_saved = g_revo_dcaps;
+                g_revo_dcaps_saved_ok = 1;
+            }
+        }
         revo_stab_write_status();
     }
 }
