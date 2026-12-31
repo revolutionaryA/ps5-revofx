@@ -900,8 +900,8 @@ static void test_revo_stab(void)
     /* FOV index -> percent mapping (0..7 -> 70..140, default 3 -> 100) */
     for (int fi = 0; fi < 8; fi++)
         CHECK(revo_cfg_fov_pct(fi) == 70 + fi * 10, "revo_cfg_fov_pct(%d) == %d", fi, 70 + fi * 10);
-    CHECK(revo_cfg_fov_pct(3) == 100 && revo_cfg_fov_pct(-1) == 100 && revo_cfg_fov_pct(99) == 100,
-          "revo_cfg_fov_pct clamps invalid indices to 100");
+    CHECK(revo_cfg_fov_pct(3) == 100 && revo_cfg_fov_pct(-1) == 70 && revo_cfg_fov_pct(99) == 140,
+          "revo_cfg_fov_pct clamps invalid indices to [70, 140]");
 
     /* Exact bilingual status phrases for SAVE_FAILED and DEFAULTS_RESTORED */
     revo_stab_build(st, vt, &cfg, &plan, REVO_LOC_ZH, REVO_ST_SAVE_FAILED);
