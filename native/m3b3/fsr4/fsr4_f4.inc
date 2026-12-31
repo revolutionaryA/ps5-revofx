@@ -4760,6 +4760,7 @@ static void f4_log_profile(const char *when, uint32_t lw, uint32_t lh, uint32_t 
 {
     const char *const prof = lw == 2560u && lh == 1440u   ? "QUALITY 1440P (the game's own)"
                              : lw == 2240u && lh == 1260u ? "BALANCED 1260P"
+                             : lw == 2048u && lh == 1152u ? "REVO 1152P"
                              : lw == 2112u && lh == 1188u ? "FAST 1188P"
                              : lw == 1984u && lh == 1116u ? "PERF 1116P"
                              : lw == 1920u && lh == 1080u ? "PERF 1080P (or the live Render row)"
@@ -6772,7 +6773,7 @@ static void f4_defer(VkDevice device, VmaAllocator allocator, uint32_t qf)
     revo_display_boot_plan(REVO_CFG_PATH, REVO_DCAPS_PATH, NULL, NULL, &rdp);
     const int init_fam = (__atomic_load_n(&g_revo_safe_mode, __ATOMIC_ACQUIRE) != 0)
                              ? 0
-                             : (rdp.effective_upscaling == REVO_UPS_FSR4_SOLIZ ? 0 : 1);
+                             : (rdp.effective_upscaling == REVO_UPS_FSR4_FULL ? 1 : 0);
     __atomic_store_n(&g_revo_load_phase, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_revo_load_step, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_revo_load_total, 16, __ATOMIC_RELAXED);
@@ -8395,6 +8396,27 @@ static void f4_tick(void)
     /* the chain this moment asks for: the upscaler live, a size pair we have a chain for; built when FSR4 is first
      * picked there, then kept while the pair stays (GAME TAA <-> FSR4 is then instant) */
     int want = -1;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    const bool ul_pending = (__atomic_load_n(&g_ul_mode, __ATOMIC_ACQUIRE) != g_ul_applied) || g_ul_req_open;
+    const int use_4k_now = __atomic_load_n(&g_revo_live_use_4k, __ATOMIC_ACQUIRE);
+    uint32_t want_lh = 0u;
+    if (flag && ul_menu_state() != 2)
+    {
+        if (use_4k_now && g_ul_boot_rh == 1152u)
+            want_lh = (mode == 2) ? 1080u : 1152u;
+        else if (!use_4k_now && g_ul_boot_rh == 1440u)
+            want_lh = (mode == 2) ? 1260u : 1440u;
+    }
+    if (!g_f4.dead && !have)
+        want = ul_pending ? -1 : g_f4.var;
+    else if (!g_f4.dead && !ul_pending && __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE) &&
+             (want_lh == 0u || K.lh == want_lh))
+        for (int v = 0; v < F4_NVAR; v++)
+            if (K.lw == f4_var_tab[v].lw && K.lh == f4_var_tab[v].lh && K.ow == f4_var_tab[v].ow &&
+                K.oh == f4_var_tab[v].oh && !g_f4.failed[v] && !g_f4.left_out[v] &&
+                (flag ? f4_var_tab[v].family == mode - 1 : g_f4.var == v))
+                want = v;
+#else
     if (!g_f4.dead && !have)
         want = g_f4.var; /* no upscaler call for a second (a pause, a loading screen, a reset): keep what is there */
     else if (!g_f4.dead && __atomic_load_n(&g_ul_on, __ATOMIC_ACQUIRE))
@@ -8403,6 +8425,7 @@ static void f4_tick(void)
                 K.oh == f4_var_tab[v].oh && !g_f4.failed[v] && !g_f4.left_out[v] &&
                 (flag ? f4_var_tab[v].family == mode - 1 : g_f4.var == v))
                 want = v;
+#endif
     /* handoff 6.3: a refused live switch keeps the chain in use (the same size pair, the other FSR4) */
     if (g_f4.sw_keep && g_f4.phase == F4P_READY && f4_other_fsr4(want, g_f4.var))
         want = g_f4.var;

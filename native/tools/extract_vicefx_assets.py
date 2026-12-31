@@ -395,6 +395,13 @@ def extract_fsr4_data(mod, spv_dir, no_toy_spv, out_path):
             kerns.append((knm, spv_by_va[spv_va][0], words, gx, gy, binds))
         variants.append((nm, wh, fam, ow, oh, lw, lh, scr, kerns))
 
+    # Synthesize S3_stu453 (2048x1152 -> 3840x2160 SOLIZ) reusing S3_stu4's bit-identical SPIR-V,
+    # grid (240x135), bindings, weights (w_S3x1_*), and scratch (116121600 B) with zero extra bytes.
+    stu4 = next((v for v in variants if v[0] == "S3_stu4"), None)
+    if stu4 is None:
+        die("vk.bin does not contain S3_stu4 for 1152p -> 4K SOLIZ synthesis")
+    variants.append(("S3_stu453", "1152p -> 2160p", 0, 3840, 2160, 2048, 1152, stu4[7], stu4[8]))
+
     # Locate f4_w_tab via first "w_S3" weight name
     w0_off = mod.d.find(b"w_S3")
     while w0_off > 0 and mod.d[w0_off - 1] != 0:

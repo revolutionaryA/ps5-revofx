@@ -36,9 +36,9 @@
  * the hook never raises the render above the launch's) */
 static inline uint32_t vr_height(uint32_t r, uint32_t boot_rh)
 {
-    if (r != 1u && r != 2u)
+    if (r != 1u && r != 2u && r != 3u)
         return boot_rh;
-    const uint32_t m = r == 1u ? 1080u : 720u;
+    const uint32_t m = r == 1u ? 1080u : (r == 2u ? 720u : 1260u);
     return boot_rh && boot_rh < m ? boot_rh : m;
 }
 

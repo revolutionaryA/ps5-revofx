@@ -83,7 +83,8 @@ enum
 {
     UL_KEEP = 0, /* as the game launched */
     UL_1080 = 1,
-    UL_720 = 2
+    UL_720 = 2,
+    UL_1260 = 3  /* RevoFX: 2240x1260 (35/60) for 2K FSR4 FULL live switch */
 };
 /* a mode: the render (bits 0-3, UL_KEEP / UL_1080 / UL_720) | UL_OUT4K (4K output). At 4K the render is at
  * most 1080 (UL_KEEP there means 1080): 1440 into 4K was never run (memory) and is not offered.
@@ -96,25 +97,28 @@ enum
  * there with no restart. Never with UL_OUT4K */
 #define UL_OUT1440 0x20u
 #define UL_4K_KEEP_IS_1080 (!G6_FSR4_F4)
-static const char *const UL_NAMES[6] = {"as launched",
+static const char *const UL_NAMES[8] = {"as launched",
                                         "1080 (render 1/2)",
                                         "720 (render 1/3)",
+                                        "1260 (render 35/60)",
                                         UL_4K_KEEP_IS_1080 ? "4K output, 1080 in" : "4K output, render as launched",
                                         "4K output, 1080 (render 1/2)",
-                                        "4K output, 720 (render 1/3)"};
-static const char *const UL_NAMES_1440[3] = {"1440p output (post chain raised), render as launched",
+                                        "4K output, 720 (render 1/3)",
+                                        "4K output, 1260 (render 35/60)"};
+static const char *const UL_NAMES_1440[4] = {"1440p output (post chain raised), render as launched",
                                              "1440p output (post chain raised), 1080 (render 1/2)",
-                                             "1440p output (post chain raised), 720 (render 1/3)"};
+                                             "1440p output (post chain raised), 720 (render 1/3)",
+                                             "1440p output (post chain raised), 1260 (render 35/60)"};
 static inline const char *ul_name(uint32_t m)
 {
     const uint32_t r = m & 0xfu;
-    if (r >= 3u)
+    if (r >= 4u)
         return "?";
     if (m & UL_OUT1440)
         return UL_NAMES_1440[r];
-    return UL_NAMES[r + ((m & UL_OUT4K) ? 3u : 0u)];
+    return UL_NAMES[r + ((m & UL_OUT4K) ? 4u : 0u)];
 }
-static const uint32_t UL_RENDER_BITS[3] = {0, 0x3f000000u, 0x3eaaaaabu}; /* 1/2, 1/3 */
+static const uint32_t UL_RENDER_BITS[4] = {0, 0x3f000000u, 0x3eaaaaabu, 0x3f155785u}; /* 1/2, 1/3, (35+0.002)/60 */
 
 static volatile bool g_ul_ready = false; /* checked at bring-up: the hook can go in (the fallback upscaler, sane scales) */
 static volatile bool g_ul_on = false;    /* the slot-10 hook is in */
@@ -188,7 +192,7 @@ static void ul_slot10_hook(uint64_t self)
     uint32_t r = m & 0xfu;
     if (UL_4K_KEEP_IS_1080 && out4k && r == UL_KEEP)
         r = UL_1080; /* 4K: at most 1080 in (F4: 1440 in, the launch render) */
-    if (r != UL_KEEP && r <= UL_720 && mv_plausible(self) && UL_RENDER_BITS[r] <= g_ul_boot_s90)
+    if (r != UL_KEEP && r <= UL_1260 && mv_plausible(self) && UL_RENDER_BITS[r] <= g_ul_boot_s90)
         *(volatile uint32_t *)(uintptr_t)(self + 0x90) = UL_RENDER_BITS[r];
     if (out4k && mv_plausible(self)) /* the original stored the game's own 2/3: the post chain at the display's 3840 */
         *(volatile uint32_t *)(uintptr_t)(self + 0x94) = UL_POST_4K;
@@ -256,11 +260,16 @@ static void ul_apply_after(uint64_t a, uint64_t b)
 static uint32_t ul_switch_mode(void)
 {
 #if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
-    /* V3.2 automatic 4K / 2K adaptation: zero manual resolution flags, zero DRS.
-     * 4K plan uses boot 2240x1260 render -> 3840x2160 post chain (UL_KEEP | UL_OUT4K).
-     * 2K plan uses boot 2560x1440 Native AA (UL_KEEP). */
-    const bool out4k = g_ul_out_ok && (__atomic_load_n(&g_revo_live_use_4k, __ATOMIC_ACQUIRE) != 0);
-    return (uint32_t)UL_KEEP | (out4k ? (uint32_t)UL_OUT4K : 0u);
+    /* V3.2 automatic 4K / 2K adaptation + live SOLIZ/FULL render pairing (zero manual resolution flags, zero DRS):
+     * 4K plan (boot 2048x1152): SOLIZ = UL_KEEP|UL_OUT4K (1152p->4K), FULL = UL_1080|UL_OUT4K (1080p->4K).
+     * 2K plan (boot 2560x1440): SOLIZ = UL_KEEP (1440p Native AA), FULL = UL_1260 (1260p->1440p). */
+    const int use_4k = __atomic_load_n(&g_revo_live_use_4k, __ATOMIC_ACQUIRE);
+    const int rups = __atomic_load_n(&g_revo_live_upscaling, __ATOMIC_ACQUIRE);
+    const bool out4k = g_ul_out_ok && (use_4k != 0);
+    uint32_t r = UL_KEEP;
+    if (rups == REVO_UPS_FSR4_FULL)
+        r = use_4k ? (uint32_t)UL_1080 : (uint32_t)UL_1260;
+    return r | (out4k ? (uint32_t)UL_OUT4K : 0u);
 #else
     uint32_t r = sw_on(UL_FLAG_720) ? UL_720 : sw_on(UL_FLAG_1080) ? UL_1080 : UL_KEEP;
 #if G6_FSR4_F4
@@ -1298,7 +1307,11 @@ static void ul_fxo_check(void)
         ul_fxo_free("put back");
     /* the switch off: the game's memory back (at a frame's end while the effect runs) */
     static bool said_off = false;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    if (false)
+#else
     if (sw_on(UL_FLAG_NOFXOWN))
+#endif
     {
         if (!said_off)
             flog(UL_LOG, "fx own: /data/viceFx/ps5-fg-nofxown is there - the L3+R3 effect keeps the game's memory\n");
@@ -1405,7 +1418,11 @@ static const char *ul_fg_build_open(void)
 static void ul_volres_poll(uint32_t m)
 {
     static int said_off = -1;
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    const bool off = false;
+#else
     const bool off = sw_on(UL_FLAG_VOLRES_OFF);
+#endif
     if ((int)off != said_off)
     {
         if (off || said_off == 1)
@@ -1475,7 +1492,11 @@ static void ul_volres_poll(uint32_t m)
 static void ul_poll(void)
 {
     ul_haze_log();
+#if defined(REVO_QUALITY_ONLY) && REVO_QUALITY_ONLY
+    __atomic_store_n(&g_ul_hz_off, false, __ATOMIC_RELEASE);
+#else
     __atomic_store_n(&g_ul_hz_off, sw_on(UL_FLAG_NOHAZEFIX), __ATOMIC_RELEASE); /* read here, used by the render thread */
+#endif
     if (!__atomic_load_n(&g_ul_ready, __ATOMIC_ACQUIRE))
         return;
     /* the Upscaler switch */
@@ -1568,12 +1589,14 @@ static void ul_poll(void)
     {
         ul_fxo_reset_due("the game's reset is due");
     }
+#if !defined(REVO_QUALITY_ONLY) || !REVO_QUALITY_ONLY
     /* F4r (P2): the hand switch - one same-size reset a file (removed once seen) */
     if (sw_on(F4R_RESET_FLAG))
     {
         sw_set(F4R_RESET_FLAG, false);
         (void)ul_same_size_reset("F4r: same-size reset, " F4R_RESET_FLAG, true);
     }
+#endif
     /* the wanted mode is not the one the images were made with: ask for the game's reset */
     if (!g_ul_req_open && g_ul_mode != g_ul_applied)
     {

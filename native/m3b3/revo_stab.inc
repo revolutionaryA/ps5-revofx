@@ -255,7 +255,7 @@ static void rstab_apply_cfg_to_runtime(const struct revo_config *cfg, uint32_t m
 {
     if (apply_upscaling_now || (mask & (1u << RCFG_UPSCALING)))
     {
-        const int eff = (cfg->upscaling == REVO_UPS_AUTO) ? REVO_UPS_FSR4_FULL : cfg->upscaling;
+        const int eff = (cfg->upscaling == REVO_UPS_AUTO) ? REVO_UPS_FSR4_SOLIZ : cfg->upscaling;
         __atomic_store_n(&g_revo_live_upscaling, eff, __ATOMIC_RELEASE);
         if (eff == REVO_UPS_GAME_TAA || eff == REVO_UPS_OFF)
             __atomic_store_n(&g_revo_live_switch_err, 0, __ATOMIC_RELEASE);

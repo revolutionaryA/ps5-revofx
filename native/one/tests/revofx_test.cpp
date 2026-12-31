@@ -254,8 +254,12 @@ static void test_revo_lodbias(void)
           (double)lb_fsr4_bias(2560u, 3840u));
     CHECK(fabsf(lb_fsr4_bias(2240u, 3840u) - (-0.928f)) < 0.005f, "1260->4K bias ~= -0.928 (got %.4f)",
           (double)lb_fsr4_bias(2240u, 3840u));
+    CHECK(fabsf(lb_fsr4_bias(2048u, 3840u) - (-1.057f)) < 0.005f, "1152->4K bias ~= -1.057 (got %.4f)",
+          (double)lb_fsr4_bias(2048u, 3840u));
     CHECK(fabsf(lb_fsr4_bias(1920u, 3840u) - (-1.150f)) < 0.005f, "1080->4K bias ~= -1.150 (got %.4f)",
           (double)lb_fsr4_bias(1920u, 3840u));
+    CHECK(fabsf(lb_fsr4_bias(2240u, 2560u) - (-0.343f)) < 0.005f, "1260->1440 bias ~= -0.343 (got %.4f)",
+          (double)lb_fsr4_bias(2240u, 2560u));
     CHECK(fabsf(lb_fsr4_bias(1920u, 2560u) - (-0.565f)) < 0.005f, "1080->1440 bias ~= -0.565 (got %.4f)",
           (double)lb_fsr4_bias(1920u, 2560u));
     CHECK(lb_fsr4_bias(1280u, 3840u) == -1.50f, "720->4K bias clamped to -1.50 (got %.4f)",
@@ -850,8 +854,27 @@ static void test_revo_stab(void)
     CHECK(REVO_STAB_NROWS == 17 && revo_stab_listed_count(st) == 16, "4K120 hides prefer_hfr (16 listed)");
     CHECK(st.L.n < REVO_STAB_LAB_MAX, "label pool fits");
     CHECK(revo_stab_page_fits(80u, 0u, REVO_STAB_NROWS, REVO_SEC_COUNT, 2u), "17 rows fit 80-slot pool");
-    CHECK(strstr(st.desc_buf[RCFG_UPSCALING], "2240×1260 → 3840×2160") != NULL,
-          "upscaling dynamic desc shows 1260p -> 4K");
+    CHECK(strstr(st.desc_buf[RCFG_UPSCALING], "FSR4 SOLIZ") != NULL &&
+              strstr(st.desc_buf[RCFG_UPSCALING], "2048×1152 → 3840×2160") != NULL &&
+              strlen(st.desc_buf[RCFG_UPSCALING]) < REVO_STAB_DESC_CAP - 1u,
+          "upscaling dynamic ZH desc shows SOLIZ 1152p -> 4K without truncation");
+    {
+        revo_stab_build(st, vt, &cfg, &plan, REVO_LOC_EN, REVO_ST_DEFAULTS_RESTORED);
+        CHECK(strstr(st.desc_buf[RCFG_UPSCALING], "FSR4 SOLIZ") != NULL &&
+                  strstr(st.desc_buf[RCFG_UPSCALING], "2048x1152 -> 3840x2160") != NULL &&
+                  strlen(st.desc_buf[RCFG_UPSCALING]) < REVO_STAB_DESC_CAP - 1u,
+              "upscaling dynamic EN desc shows SOLIZ 1152p -> 4K without truncation");
+        struct revo_config cfg_full = cfg;
+        struct revo_display_plan plan_full;
+        cfg_full.upscaling = REVO_UPS_FSR4_FULL;
+        revo_display_resolve(&caps, &cfg_full, &plan_full);
+        revo_stab_build(st, vt, &cfg_full, &plan_full, REVO_LOC_ZH, REVO_ST_APPLIED);
+        CHECK(strstr(st.desc_buf[RCFG_UPSCALING], "FSR4 FULL") != NULL &&
+                  strstr(st.desc_buf[RCFG_UPSCALING], "1920×1080 → 3840×2160") != NULL &&
+                  strlen(st.desc_buf[RCFG_UPSCALING]) < REVO_STAB_DESC_CAP - 1u,
+              "upscaling dynamic ZH desc shows FULL 1080p -> 4K without truncation");
+        revo_stab_build(st, vt, &cfg, &plan, REVO_LOC_ZH, REVO_ST_APPLIED);
+    }
 
     /* Exact GTA VI stab.h ABI getter check */
     const revo_stab_ids ids = {1, 2, 3, 4, 5, 6, 7, 8, 9};
@@ -1130,34 +1153,43 @@ static void test_revo_display_policy(void)
     struct revo_display_caps caps;
     struct revo_display_plan plan;
 
-    /* 1. 4K120 display -> 2240x1260 -> 3840x2160, 120Hz, FSR4 FULL, HFR toggle hidden */
+    /* 1. 4K120 + AUTO -> 2048x1152 -> 3840x2160, 120Hz, FSR4 SOLIZ, HFR toggle hidden */
     revo_cfg_defaults(&cfg);
     memset(&caps, 0, sizeof(caps));
     caps.has_4k60 = 1; caps.has_4k120 = 1; caps.has_1440p60 = 1; caps.has_1440p120 = 1;
     caps.vrr_active = 1; caps.lfc_active = 1;
     revo_display_resolve(&caps, &cfg, &plan);
-    CHECK(plan.render_w == 2240u && plan.render_h == 1260u && plan.output_w == 3840u && plan.output_h == 2160u &&
+    CHECK(plan.render_w == 2048u && plan.render_h == 1152u && plan.output_w == 3840u && plan.output_h == 2160u &&
               plan.target_hz == 120u && plan.use_4k_profile == 1 && plan.want_boot_120hz == 1 &&
-              plan.prefer_hfr_visible == 0 && plan.effective_upscaling == REVO_UPS_FSR4_FULL &&
+              plan.prefer_hfr_visible == 0 && plan.effective_upscaling == REVO_UPS_FSR4_SOLIZ &&
               plan.is_native_aa == 0 && plan.sharpness_available == 1 && plan.lfc_cooperate == 1,
-          "4K120 auto plan");
+          "4K120 auto plan selects 1152p->4K FSR4 SOLIZ");
+
+    /* 1b. 4K120 + FSR4 FULL -> 1920x1080 -> 3840x2160 */
+    cfg.upscaling = REVO_UPS_FSR4_FULL;
+    revo_display_resolve(&caps, &cfg, &plan);
+    CHECK(plan.render_w == 1920u && plan.render_h == 1080u && plan.output_w == 3840u && plan.output_h == 2160u &&
+              plan.use_4k_profile == 1 && plan.effective_upscaling == REVO_UPS_FSR4_FULL &&
+              plan.is_native_aa == 0 && plan.sharpness_available == 1,
+          "4K120 FULL plan selects 1080p->4K FSR4 FULL");
 
     /* 2. 4K60 + 1440p120 conflict: default OFF -> 4K60, HFR toggle visible */
+    revo_cfg_defaults(&cfg);
     memset(&caps, 0, sizeof(caps));
     caps.has_4k60 = 1; caps.has_1440p60 = 1; caps.has_1440p120 = 1;
     revo_display_resolve(&caps, &cfg, &plan);
     CHECK(plan.prefer_hfr_visible == 1 && plan.prefer_hfr_enabled == 1 &&
               plan.output_w == 3840u && plan.target_hz == 60u && plan.use_4k_profile == 1 &&
-              plan.want_boot_120hz == 0,
-          "conflict default prefers 4K60");
+              plan.want_boot_120hz == 0 && plan.effective_upscaling == REVO_UPS_FSR4_SOLIZ,
+          "conflict default prefers 4K60 SOLIZ");
 
-    /* 3. Conflict + prefer_hfr=ON + AUTO -> 1440p120 Native AA, 2K compact VRAM */
+    /* 3. Conflict + prefer_hfr=ON + AUTO -> 1440p120 Native AA (SOLIZ), 2K compact VRAM */
     cfg.prefer_hfr = 1;
     revo_display_resolve(&caps, &cfg, &plan);
     CHECK(plan.render_w == 2560u && plan.render_h == 1440u && plan.output_w == 2560u && plan.output_h == 1440u &&
               plan.target_hz == 120u && plan.use_4k_profile == 0 && plan.want_boot_120hz == 1 &&
-              plan.is_native_aa == 1,
-          "conflict prefer_hfr selects 1440p120 Native AA");
+              plan.effective_upscaling == REVO_UPS_FSR4_SOLIZ && plan.is_native_aa == 1,
+          "conflict prefer_hfr selects 1440p120 Native AA SOLIZ");
 
     /* 4. Conflict + FORCE_60HZ disables prefer_hfr and keeps 4K60 */
     cfg.refresh_mode = REVO_REF_FORCE_60HZ;
@@ -1165,14 +1197,23 @@ static void test_revo_display_policy(void)
     CHECK(plan.prefer_hfr_enabled == 0 && plan.output_w == 3840u && plan.target_hz == 60u && plan.want_boot_120hz == 0,
           "FORCE_60HZ disables prefer_hfr");
 
-    /* 5. Pure 2K 120Hz display -> Native AA 1440p120, HFR toggle hidden */
+    /* 5. Pure 2K 120Hz display + AUTO -> Native AA 1440p120 SOLIZ, HFR toggle hidden */
     revo_cfg_defaults(&cfg);
     memset(&caps, 0, sizeof(caps));
     caps.has_1440p60 = 1; caps.has_1440p120 = 1; caps.vrr_active = 1; caps.lfc_active = 1; caps.lfc_user_off = 1;
     revo_display_resolve(&caps, &cfg, &plan);
     CHECK(plan.prefer_hfr_visible == 0 && plan.render_w == 2560u && plan.output_w == 2560u &&
-              plan.target_hz == 120u && plan.is_native_aa == 1 && plan.use_4k_profile == 0 && plan.lfc_cooperate == 0,
-          "pure 2K120 respects lfc_user_off");
+              plan.target_hz == 120u && plan.effective_upscaling == REVO_UPS_FSR4_SOLIZ &&
+              plan.is_native_aa == 1 && plan.use_4k_profile == 0 && plan.lfc_cooperate == 0,
+          "pure 2K120 AUTO selects Native AA SOLIZ and respects lfc_user_off");
+
+    /* 5b. Pure 2K 120Hz display + FSR4 FULL -> 2240x1260 -> 2560x1440 */
+    cfg.upscaling = REVO_UPS_FSR4_FULL;
+    revo_display_resolve(&caps, &cfg, &plan);
+    CHECK(plan.render_w == 2240u && plan.render_h == 1260u && plan.output_w == 2560u && plan.output_h == 1440u &&
+              plan.use_4k_profile == 0 && plan.effective_upscaling == REVO_UPS_FSR4_FULL &&
+              plan.is_native_aa == 0 && plan.sharpness_available == 1,
+          "pure 2K120 FULL selects 1260p->1440p FSR4 FULL");
 
     /* 6. GAME_TAA and OFF disable sharpness availability */
     cfg.upscaling = REVO_UPS_GAME_TAA;
@@ -1240,8 +1281,9 @@ static void test_v32_round2(void)
     cfg.prefer_hfr = 1;
     CHECK(revo_cfg_save_atomic(cfp, &cfg) == 0, "cfg save for boot plan");
     revo_display_boot_plan(cfp, dcp, NULL, NULL, &dp);
-    CHECK(dp.use_4k_profile == 0 && dp.target_hz == 120u && dp.render_w == 2560u && dp.is_native_aa == 1,
-          "boot plan resolves 1440p120 Native AA when conflict+prefer_hfr");
+    CHECK(dp.use_4k_profile == 0 && dp.target_hz == 120u && dp.render_w == 2560u &&
+              dp.effective_upscaling == REVO_UPS_FSR4_SOLIZ && dp.is_native_aa == 1,
+          "boot plan resolves 1440p120 Native AA SOLIZ when conflict+prefer_hfr");
 
     /* Pure 2K60 display without prefer_hfr clears 4K flags */
     CHECK(revo_dcaps_from_videoout(&dc, 2560u, 1440u, 60u, 0, 0) == 1 &&
@@ -1379,7 +1421,7 @@ static void test_v32_round2(void)
 
     /* 8. Extended status JSON & WebUI HTML buffer ceiling */
     struct revo_cfg_status_snapshot sn = {};
-    sn.render_w = 2240u; sn.render_h = 1260u; sn.output_w = 3840u; sn.output_h = 2160u;
+    sn.render_w = 2048u; sn.render_h = 1152u; sn.output_w = 3840u; sn.output_h = 2160u;
     sn.display_hz = 120u; sn.fsr4_gpu_us = 8650u; sn.gpu_busy_pct = 82;
     sn.vrr_hw_state = REVO_VRR_HW_VARIABLE; sn.watersun_state = REVO_WS_ACTIVE;
     sn.safe_mode = 0; sn.cache_state = 2;

@@ -27,6 +27,8 @@ static void test_height(void)
     CHECK(vr_height(0, 1116) == 1116 && vr_height(1, 1116) == 1080 && vr_height(2, 1116) == 720);
     /* a launch at 720: the 1080 mode stays at 720 (the hook never raises the render) */
     CHECK(vr_height(1, 720) == 720 && vr_height(2, 720) == 720);
+    /* RevoFX UL_1260 (r=3): 1260 on 1440p boot, capped on lower boot, 1260 when boot unknown */
+    CHECK(vr_height(3, 1440) == 1260 && vr_height(3, 1440) < VR_MIN_H && vr_height(3, 1152) == 1152 && vr_height(3, 0) == 1260);
     /* not known (0): the mode's own height, as launched = 0 */
     CHECK(vr_height(1, 0) == 1080 && vr_height(0, 0) == 0);
     /* an unknown mode = as launched */

@@ -45,7 +45,7 @@ struct revo_display_plan
     int prefer_hfr_visible;       /* 1 iff has_4k60 && has_1440p120 && !has_4k120 */
     int prefer_hfr_enabled;       /* 1 iff prefer_hfr_visible && refresh_mode == AUTO */
     int effective_upscaling;      /* REVO_UPS_FSR4_FULL/SOLIZ/GAME_TAA/OFF */
-    int is_native_aa;             /* 1 iff 1440p -> 1440p with FSR4 FULL */
+    int is_native_aa;             /* 1 iff 1440p -> 1440p with FSR4 SOLIZ */
     int sharpness_available;      /* 1 iff FSR4 FULL or FSR4 SOLIZ */
     int texture_detail_available; /* 1 iff upscaling != OFF */
     int lfc_cooperate;            /* 1 iff target 120Hz + VRR + LFC active + not user off */
@@ -265,18 +265,21 @@ static inline void revo_display_resolve(const struct revo_display_caps *caps,
         hz = caps->has_1440p120 ? 120u : 60u;
     }
 
+    out->effective_upscaling = (cfg->upscaling == REVO_UPS_AUTO) ? REVO_UPS_FSR4_SOLIZ : cfg->upscaling;
+    const int is_full = (out->effective_upscaling == REVO_UPS_FSR4_FULL) ? 1 : 0;
+
     if (choose_4k)
     {
-        out->render_w = 2240u;
-        out->render_h = 1260u;
+        out->render_w = is_full ? 1920u : 2048u;
+        out->render_h = is_full ? 1080u : 1152u;
         out->output_w = 3840u;
         out->output_h = 2160u;
         out->use_4k_profile = 1;
     }
     else
     {
-        out->render_w = 2560u;
-        out->render_h = 1440u;
+        out->render_w = is_full ? 2240u : 2560u;
+        out->render_h = is_full ? 1260u : 1440u;
         out->output_w = 2560u;
         out->output_h = 1440u;
         out->use_4k_profile = 0;
@@ -284,8 +287,7 @@ static inline void revo_display_resolve(const struct revo_display_caps *caps,
 
     out->target_hz = hz;
     out->want_boot_120hz = (cfg->refresh_mode == REVO_REF_AUTO && hz >= 120u) ? 1 : 0;
-    out->effective_upscaling = (cfg->upscaling == REVO_UPS_AUTO) ? REVO_UPS_FSR4_FULL : cfg->upscaling;
-    out->is_native_aa = (!choose_4k && out->effective_upscaling == REVO_UPS_FSR4_FULL) ? 1 : 0;
+    out->is_native_aa = (!choose_4k && out->effective_upscaling == REVO_UPS_FSR4_SOLIZ) ? 1 : 0;
     out->sharpness_available =
         (out->effective_upscaling == REVO_UPS_FSR4_FULL || out->effective_upscaling == REVO_UPS_FSR4_SOLIZ) ? 1 : 0;
     out->texture_detail_available = (out->effective_upscaling != REVO_UPS_OFF) ? 1 : 0;

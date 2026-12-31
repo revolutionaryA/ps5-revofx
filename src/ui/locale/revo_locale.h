@@ -113,8 +113,8 @@ static const struct revo_locale_item k_revo_loc_items[REVO_CFG_NITEMS] = {
     /* 00. Upscaling */
     {REVO_SEC_DISPLAY,
      {"超分辨率", "Upscaling"},
-     {"选择画面重建与抗锯齿方式。自动模式根据显示设备选择渲染方案。FSR4 FULL 提供更高的重建质量，FSR4 SOLIZ 可降低性能开销。",
-      "Select image reconstruction mode. Auto selects the optimal profile for your display. FSR4 FULL offers highest quality; FSR4 SOLIZ reduces GPU load."},
+     {"选择画面重建模式。默认自动使用 FSR4 SOLIZ（4K 1152p→4K，2K 原生）；切至 FSR4 FULL 为 4K 1080p→4K / 2K 1260p→2K。",
+      "Select upscaler. Auto uses FSR4 SOLIZ (4K 1152p->4K, 2K Native AA); FSR4 FULL uses 4K 1080p->4K / 2K 1260p->2K."},
      5,
      {{"自动", "FSR4 FULL", "FSR4 SOLIZ", "游戏 TAA", "关闭", NULL, NULL, NULL},
       {"Auto", "FSR4 FULL", "FSR4 SOLIZ", "Game TAA", "Off", NULL, NULL, NULL}}},

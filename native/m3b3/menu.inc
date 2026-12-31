@@ -2025,7 +2025,7 @@ static void menu_read_values(void)
     const int eff_ups = safe_now ? REVO_UPS_GAME_TAA
                                  : (__atomic_load_n(&g_revo_live_loaded, __ATOMIC_ACQUIRE)
                                         ? __atomic_load_n(&g_revo_live_upscaling, __ATOMIC_ACQUIRE)
-                                        : ((dc.upscaling == REVO_UPS_AUTO) ? REVO_UPS_FSR4_FULL : dc.upscaling));
+                                        : ((dc.upscaling == REVO_UPS_AUTO) ? REVO_UPS_FSR4_SOLIZ : dc.upscaling));
     g_ival[IT_MODE] = MODE_OFF;
     g_ival[IT_GEN] = GEN_MOTION;
     g_ival[IT_RCAS] = __atomic_load_n(&g_revo_live_loaded, __ATOMIC_ACQUIRE)

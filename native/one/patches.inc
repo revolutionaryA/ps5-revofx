@@ -33,8 +33,8 @@
 #include "../../src/display/revo_display_policy.h"
 #include "../../src/runtime/revo_guard.h"
 /* RevoFX V3.2 base PS5 GPU memory budgets & automatic 4K/2K display adaptation:
- *   - 4K display plan: BALANCED 2240x1260 render -> 3840x2160 FSR4 FULL, trims 512 MiB (5724 MiB kept).
- *   - 2K display plan: stock 2560x1440 Native AA compact VRAM, trims 384 MiB (5852 MiB kept).
+ *   - 4K display plan: boot 2048x1152 (SOLIZ 1152p->4K default, FULL 1080p->4K live), trims 512 MiB (5724 MiB kept).
+ *   - 2K display plan: boot stock 2560x1440 (SOLIZ 1440p Native AA default, FULL 1260p->2K live), trims 384 MiB (5852 MiB kept).
  *   - /data/viceFx/ps5-fg-patch-gpumem-1g remains an emergency -1024 MiB compatibility override. */
 static int g_gp_rcfg_loaded = 0;
 static int g_gp_rcfg_valid = 0;
@@ -342,7 +342,7 @@ static int gp_res_profile_want(void) {
     gp_ensure_plan();
     if (g_gp_safe_mode)
         return 0; /* Safe Mode: stock 2560x1440 */
-    return gp_dplan()->use_4k_profile ? 1 /* BALANCED 2240x1260 */ : 0 /* stock 2560x1440 */;
+    return gp_dplan()->use_4k_profile ? (GP_RES_CUSTOM + 32) /* 2048x1152 (32/60) */ : 0 /* stock 2560x1440 */;
 #else
     struct stat st;
     for (int nn = 27; nn <= 40; nn++) {
@@ -477,8 +477,18 @@ static void gp_apply_res_profile(pid_t pid, uintptr_t base, int prof, int keep_p
         const float s = ((float)nn + 0.002f) / 60.0f; /* a hair above n/60: 31/60 in float is 0.51666665, x3840 = 1983.9999 */
         custom.w = 64u * (uint32_t)nn, custom.h = 36u * (uint32_t)nn;
         memcpy(&custom.scale_bits, &s, 4);
+#if REVO_QUALITY_ONLY
+        if (nn == 32) {
+            snprintf(custom_id, sizeof(custom_id), "1152");
+            snprintf(custom_name, sizeof(custom_name), "RevoFX 4K (53%%, 2048x1152)");
+        } else {
+            snprintf(custom_id, sizeof(custom_id), "s%d", nn);
+            snprintf(custom_name, sizeof(custom_name), "Test (%d/60, %ux%u)", nn, custom.w, custom.h);
+        }
+#else
         snprintf(custom_id, sizeof(custom_id), "s%d", nn);
         snprintf(custom_name, sizeof(custom_name), "Test (%d/60, %ux%u)", nn, custom.w, custom.h);
+#endif
         custom.id = custom_id, custom.name = custom_name;
         p = &custom;
     } else if (prof <= 0 || prof >= GP_RES_N) {

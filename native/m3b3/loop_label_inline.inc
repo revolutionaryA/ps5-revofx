@@ -38,7 +38,7 @@
 /* V3.1 single-source-of-truth in-memory atomic config mirror (updated solely by revo_stab.inc).
  * Eliminates legacy /data/viceFx/ps5-fg-* stat() polling and writes across worker/runtime modules. */
 static volatile int g_revo_live_loaded = 0;
-static volatile int g_revo_live_upscaling = REVO_UPS_FSR4_FULL; /* effective: AUTO resolved to FULL */
+static volatile int g_revo_live_upscaling = REVO_UPS_FSR4_SOLIZ; /* effective: AUTO resolved to SOLIZ */
 static volatile int g_revo_live_tex_detail = 1;
 static volatile int g_revo_live_sharpness = 0;
 static volatile int g_revo_live_antilag = 0;
@@ -102,7 +102,7 @@ static void revo_vrr_write_log(double hz)
 static volatile int g_revo_load_phase = 0; /* 0=INIT, 1=BUILDING, 2=READY, 3=FAILED */
 static volatile int g_revo_load_step = 0;
 static volatile int g_revo_load_total = 16;
-static volatile int g_revo_load_fam = 1;   /* 1=FSR 4.1.2, 0=FSR4-SOLIZ */
+static volatile int g_revo_load_fam = 0;   /* 1=FSR 4.1.2, 0=FSR4-SOLIZ */
 static struct revo_hitch g_revo_hitch = {};
 static volatile uint32_t g_revo_hitch_lock = 0;
 static volatile uint32_t g_revo_hitch_dirty = 0;
@@ -1472,6 +1472,10 @@ static void poll_live_switches(void)
     g_late_drop_on = true;
     g_hide_gens = false;
     g_gate_on = false;
+#if G6_MVVIEW
+    ul_poll();       /* upscale_live.inc: slot-10 hook, live 4K/2K + SOLIZ/FULL render switching, volres */
+    lod_bias_poll(); /* lod_bias.inc: automatic FSR4 mip LOD bias compensation */
+#endif
     revo_hdr_poll();
     if (revo_rest_worker_poll(g_tsc_hz >= 1000u ? tsc() / (g_tsc_hz / 1000u) : 0u, g_vkdevice) == 1)
     {
